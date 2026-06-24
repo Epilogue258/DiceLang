@@ -345,7 +345,9 @@ class Parser:
                             threshold = self.prefix_parse(self.consume())
                         else:
                             raise ParserError(f"爆炸骰条件后应为数字或表达式，得到 {self.current.text}", token=self.current)
-                    selectors.append(ExplodeMod(count=count, condition=condition, threshold=threshold, pos=op.pos, length=len(op.text)))
+                    selectors.append(
+                        ExplodeMod(count=count, condition=condition, threshold=threshold, pos=op.pos, length=len(op.text))
+                    )
                 case TokenType.REROLL:
                     op = self.consume()
                     count = self.prefix_parse(self.consume()) if self.match(TokenType.NUMBER, TokenType.LPAREN) else None
@@ -356,7 +358,9 @@ class Parser:
                             threshold = self.prefix_parse(self.consume())
                         else:
                             raise ParserError(f"重掷条件后应为数字或表达式，得到 {self.current.text}", token=self.current)
-                    selectors.append(RerollMod(count=count, condition=condition, threshold=threshold, pos=op.pos, length=len(op.text)))
+                    selectors.append(
+                        RerollMod(count=count, condition=condition, threshold=threshold, pos=op.pos, length=len(op.text))
+                    )
                 case _:
                     break
         return selectors

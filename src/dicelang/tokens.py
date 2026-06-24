@@ -27,8 +27,8 @@ class TokenType(StrEnum):
     DICE = "D"
     NUMBER = "NUMBER"  # 1, 2, 3, ...
     PLUS = "+"
-    MINUS = "-"  # -
-    MULTIPLY = "*"  # *
+    MINUS = "-"
+    MULTIPLY = "*"
     DIVIDE = "/"  # /, 由于跑团需要, 为地板除法, 如7/2=3
     MOD = "%"
     POW = "^"  # 1 ^ 2, or 3d6 ** 5, ^同**通用
@@ -42,6 +42,13 @@ class TokenType(StrEnum):
     LTE = "<="  # <=, 3d6 <= (5 <= 6)
     GTE = ">="  # >=, 3d6 >= (5 >= 6)
     NEQ = "!="  # !=, 3d6 != (5 != 6)
+    # 赋值
+    PLUS_ASSIGN = "+="
+    MINUS_ASSIGN = "-="
+    MULTIPLY_ASSIGN = "*="
+    DIVIDE_ASSIGN = "/="
+    POW_ASSIGN = "^="
+    MOD_ASSIGN = "%="
     # 后缀筛选, 这类运算符区分选择与删除, 是为了便于嵌套处理, 如h3kl1意为在最大的三个中取最小(第三名)
     HIGHEST = "HIGHEST"  # h, e.g. 4d6h3 = 4d6选中最大的三个骰子
     LOWEST = "LOWEST"  # l, e.g. 4d6l2 = 4d6选中最小的两个骰子
@@ -49,10 +56,10 @@ class TokenType(StrEnum):
     REROLL = "REROLL"  # re / reroll，重掷，如：4D6re<3
     THROW = "THROW"  # t, e.g. 4d6h3t = 4d6选中最大的三个骰子并丢弃, 保存选中结果, 清除选中
     EXPLODE = "EXPLODE"  # 爆炸骰，如：1D6!、2D4e
-    # 函数调用相关
     IF = "IF"
     IFCOUNT = "IFCOUNT"  # if c 的语法糖
     COUNT = "COUNT"
+    # 函数调用相关
     MAX = "max"
     MIN = "min"
     WHITESPACE = "WHITESPACE"  # 空格, 日后可能用于分割token,如区分12和1 2, 保留之, 但现阶段实际会被忽略
@@ -61,12 +68,6 @@ class TokenType(StrEnum):
     IDENTIFIER = "IDENTIFIER"  # 标识符, e.g. reroll...
     ASSIGN = "ASSIGN"  # "=" e.g. x = 3d6, y = x + 2
     MACRO = "MACRO"  # 宏
-    PLUS_ASSIGN = "+="
-    MINUS_ASSIGN = "-="
-    MULTIPLY_ASSIGN = "*="
-    DIVIDE_ASSIGN = "/="
-    POW_ASSIGN = "^="
-    MOD_ASSIGN = "%="
 
     EOF = "EOF"
 

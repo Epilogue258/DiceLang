@@ -133,7 +133,7 @@ class ConditionMod(ModifierNode):
     threshold: AstNode
 
     def __str__(self) -> str:
-        return f"if {self.condition} {self.threshold}"
+        return f"if{self.condition}{self.threshold}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -171,7 +171,15 @@ class ExplodeMod(ModifierNode):
     threshold: AstNode | None
 
     def __str__(self) -> str:
-        return "!"
+        # e / eN / eN>=X / e>=X
+        parts = ["!"]
+        if self.count is not None:
+            parts.append(str(self.count))
+        if self.condition is not None:
+            parts.append(str(self.condition))
+            if self.threshold is not None:
+                parts.append(str(self.threshold))
+        return "".join(parts)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -193,7 +201,7 @@ class MapMod(ModifierNode):
     map_to: AstNode
 
     def __str__(self) -> str:
-        return f": {self.map_to}"
+        return f":{self.map_to}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -213,7 +221,10 @@ class DiceNode(AstNode):
         return Family.DICE
 
     def __str__(self) -> str:
-        return f"{self.count}D{self.sides}"
+        base = f"{self.count}D{self.sides}"
+        if self.selectors:
+            base += " " + " ".join(str(s) for s in self.selectors)
+        return base
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -251,7 +262,7 @@ class DiceResNode(AstNode):
 
         s = f"[{', '.join(fmt(r) for r in self.rolls)}]"
         if self.selectors:
-            s += "".join(str(m) for m in self.selectors)
+            s += " " + " ".join(str(m) for m in self.selectors)
         return s
 
 

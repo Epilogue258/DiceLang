@@ -138,7 +138,7 @@ class Evaluator:
     def _apply_modifier(self, node: ast.DiceResNode) -> AstNode:
         """对 DiceResNode 施加当前选择器（selectors[0]），返回化简后的节点。"""
         # 所有 modifier 各推进一步，子表达式可能简化
-        new_mods = tuple(map(self.simplify, node.selectors))
+        new_mods: tuple[ast.ModifierNode, ...] = tuple(map(self.simplify, node.selectors))
         mod = new_mods[0]
         remaining_selectors = new_mods[1:]
         match mod:
