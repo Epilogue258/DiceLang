@@ -57,3 +57,39 @@
 
 - 注释和文档使用中文
 - 错误类型继承自 `DiceLangError`，按组件分 `LexerError` / `ParserError` / `EvaluatorError`。未完成的功能使用`TodoError`
+
+## serialize.py 序列化模块
+
+### 核心设计
+
+- `serialize.py` 使用 **反射驱动** 的 JSON 序列化——新增/修改节点类型无需手动写序列化代码。
+- 通过 `__cls__` / `__roll__` / `__error__` 等标记区分重建的目标类型。
+- 类型提示（通过 `typing.get_type_hints()`）用于 tuple/list 区分、Optional 处理、TokenType 重建。
+
+### 关键陷阱
+
+1. **`Interpreter` 与 `Evaluator` 的 macros 引用**：
+   - `Interpreter.__init__()` 创建 `Evaluator` 时传入 `self.macros`，**构造后两者指向同一 dict**。
+   - 但如果后续做 `interp.macros = new_dict`，则 `interp.evaluator.macros` 仍然指向旧 dict。
+   - **正确的做法是**：创建 Interpreter 时直接传入 `macros=` 参数，或用 `interp.evaluator.macros = new_dict` 同步更新。
+
+2. **`&` 的两义性**：
+   - 表达式开头的 `&` 被解析器视为宏定义（`&name = expr`）。
+   - 表达式内部的 `&name` 才是宏引用。
+   - 所以用 `Interpreter('&atk + 1')` 会解析为宏定义而不是宏引用。
+
+3. **`typing.Enum` 不存在**：Python 3 的 `typing` 模块没有 `Enum`。应使用 `import enum; enum.Enum`。
+
+4. **`from __future__ import annotations`** 导致类型提示存储为字符串。使用 `typing.get_type_hints()` 在运行时解析。
+
+5. **`int | None` 的 `get_origin()`** 返回 `types.UnionType`（Python 3.10+），而非 `typing.Union`。需同时检查两者。
+
+### 便捷接口
+
+| 接口 | 用途 |
+|------|------|
+| `save_macros(macros, path)` / `load_macros(path)` | 宏持久化 |
+| `save_vars(vars, path)` / `load_vars(path)` | 变量持久化 |
+| `save_state(macros, vars, path)` / `load_state(path)` | 完整状态持久化 |
+| `dumps(obj)` / `loads(json_str)` | 通用序列化/反序列化 |
+| `dump(obj, fp)` / `load(fp)` | 文件读写 |
