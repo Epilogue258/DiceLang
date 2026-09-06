@@ -1,5 +1,6 @@
 import random
 from collections.abc import Callable, Generator
+from dataclasses import fields
 from operator import eq, ge, gt, le, lt, ne
 from typing import Any
 
@@ -54,6 +55,31 @@ class Evaluator:
         """
         if tree_depth(node) > self.max_depth:
             raise EvaluatorError(f"表达式嵌套过深（超过 {self.max_depth} 层）", ast_tree=origin)
+
+    def _expand_macros(self, node: AstNode) -> AstNode:
+        """定义期宏展开（当即绑定）：把 AST 中所有宏引用就地替换为宏体。
+
+        宏体自身已满足"无引用"不变式，整块代入即可，无需递归展开；
+        环（自引用/互引用/重定义环）由此在结构上不可表示，定义顺序即拓扑序。
+        走 fields() 而非 __iter__()：需下钻 selectors 等容器字段（如 h(&b)），
+        且重建必须用基类 reconstruct——GroupNode 覆写版的 attrs 语义不同。
+        """
+        if isinstance(node, MacroRefNode):
+            if node.name not in self.macros:
+                raise EvaluatorError(f"宏定义引用了未定义的宏: &{node.name}", ast_tree=node)
+            return self.macros[node.name]
+        new_attrs: list[Any] = []
+        for field in fields(node):
+            value = getattr(node, field.name)
+            if isinstance(value, AstNode):
+                new_attrs.append(self._expand_macros(value))
+            elif isinstance(value, (list, tuple)):
+                new_attrs.append(type(value)(
+                    self._expand_macros(item) if isinstance(item, AstNode) else item for item in value
+                ))
+            else:
+                new_attrs.append(value)
+        return AstNode.reconstruct(node, new_attrs)
 
     def same_family(self, father: AstNode, children: list[AstNode]) -> bool:
         """判断一组节点是否均属于同一运算家族（例如都是加法、或者都是乘法）。"""
@@ -393,9 +419,12 @@ class Evaluator:
                     var_infos.append(VarInfo(name=name, old=old, value=new))
                 return VarDefRes(vars=tuple(var_infos))
             case MacroDefStmt(names=names, expr=macro_expr):
+                # 定义期即刻展开（当即绑定）：此后重定义被引用的宏不影响本宏。
+                # 不变式：存储的宏体必不含 MacroRefNode——序列化后的宏也因此天然无环。
+                expanded = self._expand_macros(macro_expr)
                 for name in names:
-                    self.macros[name] = macro_expr
-                return MacroDefRes(names=names, expr_str=str(macro_expr))
+                    self.macros[name] = expanded
+                return MacroDefRes(names=names, expr_str=str(expanded))
             case ErrorStmt(value=err):
                 return ErrorRes(value=err)
             case _:  # pragma: no cover

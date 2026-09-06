@@ -391,13 +391,57 @@ def test_moderate_depth_still_ok():
     assert result.value == 1
 
 
-def test_macro_self_reference_no_hang():
-    """宏自引用曾导致死循环；化简步数上限应将其拦截为错误。需走 Interpreter（分号切分）。"""
+def test_macro_self_reference_rejected_at_definition():
+    """宏当即绑定：自引用在定义期即被拒绝，错误定位指向引用本身。"""
     interp = Interpreter("&a = &a; 0 + &a")
     results = list(interp())
-    _log("&a = &a; 0 + &a", results[-1])
-    assert isinstance(results[-1], ErrorRes)
-    assert "步数" in str(results[-1].value)
+    _log("&a = &a; 0 + &a", results[0])
+    assert isinstance(results[0], ErrorRes)
+    assert "未定义的宏" in str(results[0].value)
+
+
+def test_macro_forward_reference_rejected():
+    """先定义后使用：前向引用在定义期拒绝（调转定义顺序即可）。"""
+    interp = Interpreter("&a = &b; &b = 1d6; 0 + &a")
+    results = list(interp())
+    _log("&a = &b; &b = 1d6", results[0])
+    assert isinstance(results[0], ErrorRes)
+    assert "未定义的宏" in str(results[0].value)
+
+
+def test_macro_eager_binding_redefinition_inert():
+    """当即绑定：重定义 &b 不影响已定义的 &a——&a 永远按定义时的 1d6 求值。"""
+    interp = Interpreter("&b = 1d6; &a = &b; &b = 2d6; 0 + &a")
+    results = list(interp())
+    _log("&b = 1d6; &a = &b; &b = 2d6; 0 + &a", results[-1])
+    assert isinstance(results[-1], ExprRes)
+    assert 1 <= results[-1].value <= 6
+
+
+def test_macro_redefinition_cycle_inert():
+    """重定义环（三条定义逐条合法）在当即绑定下退化为取旧值，无环可成。"""
+    interp = Interpreter("&a = 5; &b = &a; &a = &b; 0 + &a")
+    results = list(interp())
+    _log("&a = 5; &b = &a; &a = &b; 0 + &a", results[-1])
+    assert isinstance(results[-1], ExprRes)
+    assert results[-1].value == 5
+
+
+def test_macro_expansion_descends_into_selectors():
+    """展开不变式：存储的宏体不含任何宏引用——含选择器参数（h(&b)）。"""
+    interp = Interpreter("&b = 2; &a = 4d6 h(&b)")
+    list(interp())
+    body = str(interp.macros["a"])
+    _log("宏体", body)
+    assert "&" not in body, f"宏体仍含引用: {body!r}"
+
+
+def test_macro_def_res_shows_expanded_form():
+    """MacroDefRes.expr_str 显示展开式，让当即绑定在输出中可见。"""
+    interp = Interpreter("&b = 1d6; &a = &b + 1")
+    results = list(interp())
+    assert results[0].expr_str == "1D6"
+    assert results[1].expr_str == "1D6 + 1"
 
 
 def test_bare_dice_prefix():

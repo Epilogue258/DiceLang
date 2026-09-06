@@ -58,6 +58,14 @@
 - 注释和文档使用中文
 - 错误类型继承自 `DiceLangError`，按组件分 `LexerError` / `ParserError` / `EvaluatorError`。未完成的功能使用`TodoError`
 
+## 宏当即绑定（定义期展开）
+
+- 宏在 `eval_stmt` 的 `MacroDefStmt` 分支定义期即刻展开（`Evaluator._expand_macros`）：体内所有 `MacroRefNode` 就地替换为宏体，`MacroDefRes.expr_str` 显示展开式。
+- **不变式：`self.macros` 中存储的宏体必不含 `MacroRefNode`**——新增/修改宏相关代码必须维持该不变式。环（自引用/互引用/重定义环）因此在结构上不可表示，序列化后的宏也天然无环。
+- 展开遍历走 `fields()` 而非 `__iter__()`（需下钻 `selectors` 等容器字段，如 `h(&b)`），重建必须用基类 `AstNode.reconstruct`——`GroupNode`/`FuncCallNode` 覆写版的 attrs 语义不同。
+- 先定义后引用：定义时引用未定义的宏会在定义期报 `EvaluatorError`，定位指向引用本身。
+- 内联进宏体的节点保留其定义处的 pos/length，宏体内报错定位指向宏定义处而非引用处。
+
 ## serialize.py 序列化模块
 
 ### 核心设计

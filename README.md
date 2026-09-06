@@ -250,24 +250,27 @@ list(Interpreter("hp = 50; hp + 20")())[-1].value    # 70
 list(Interpreter("hp = 50; hp += d6")())   # hp 增加 1d6 的投掷结果
 list(Interpreter("hp = 50; hp -= 10")())   # hp 减少 10
 
-# 多变量同时赋值
-list(Interpreter("a, b, c = 1, 2, 3")())   # 同时赋给 a, b, c
+# 多变量同时赋值（多个名字共享一个表达式）
+list(Interpreter("a, b, c = 5")())   # a、b、c 同时赋为 5
 ```
 
 支持的复合赋值符：`=` `+=` `-=` `*=` `/=` `%=` `^=`。
 
 ### 6. 宏定义
 
-宏是**未求值的 AST 片段**，引用时展开并参与求值。与变量不同，宏保持骰子的随机性——每次引用都会重新投骰。
+宏在**定义时即刻展开**（当即绑定）：定义时所有被引用的宏必须已存在（先定义后引用），引用被就地替换为宏体；此后重定义被引用的宏，不影响已定义的宏。骰子的随机性保留——宏体是 AST，每次引用都会重新投骰。
 
 ```python
 interp = Interpreter("&gbm = 1d20 + 5")
-list(interp())
+list(interp())   # &gbm: 1D20 + 5（MacroDefRes 显示展开式）
 interp.append("0 + &gbm"); list(interp())[-1].value  # 如 18（1d20=13 + 5）
 interp.append("0 + &gbm"); list(interp())[-1].value  # 如 9（1d20=4 + 5）—— 每次引用重新投骰
 
-# 多名称宏
-list(Interpreter("&atk, &dmg = 1d20, 2d6+3")())
+# 引用其他宏：定义时展开，此后重定义 &base 不影响 &gbm
+list(Interpreter("&base = 1d20; &gbm = &base + 5")())
+
+# 多名称宏（一个 & 后跟多个名字，共享同一表达式）
+list(Interpreter("&atk, crit = 1d20")())
 ```
 
 ### 7. 函数调用
