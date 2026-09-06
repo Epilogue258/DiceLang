@@ -9,6 +9,7 @@ import pytest
 
 from dicelang.error import DiceLangError
 from dicelang.evaluator import Evaluator
+from dicelang.interpreter import Interpreter
 from dicelang.lexer import Lexer
 from dicelang.parser import Parser
 from dicelang.result import ErrorRes, ExprRes
@@ -344,6 +345,79 @@ def test_error_invalid_input(source):
     result = eval_str(source)
     _log(source, result)
     assert isinstance(result, DiceLangError)
+
+
+# ============================================================
+# 健壮性边界：空骰池 / 嵌套深度 / 化简步数
+# ============================================================
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("1d0", 0),
+        ("5d0", 0),
+        ("2d(1d0)", 0),  # 内层空骰池作为面数
+        ("1d(-6)", 0),  # 负面数与 0 同规则：sides < 1 → 空池
+        ("0d6", 0),
+    ],
+)
+def test_dice_nonpositive_sides(source, expected):
+    """无合法面的骰子（sides < 1）结果恒为 0：结果集为空，空池求和为 0。"""
+    result = eval_str(source)
+    _log(source, result)
+    assert isinstance(result, ExprRes), f"期望 ExprRes, 得到 {type(result).__name__}: {result}"
+    assert result.value == expected
+
+
+def test_deep_parens_rejected():
+    """超过 max_depth（默认 200）的括号嵌套应返回错误，而非 RecursionError 逃逸。"""
+    result = eval_str("0 + " + "(" * 250 + "1" + ")" * 250)
+    _log("250 层括号", result)
+    assert isinstance(result, DiceLangError)
+
+
+def test_deep_chain_rejected():
+    """左深链由迭代循环构建，不受解析递归栈约束——解析后的迭代式深度检查必须兜底。"""
+    result = eval_str("0 + " + " + 1" * 600)
+    _log("600 项加法链", result)
+    assert isinstance(result, DiceLangError)
+
+
+def test_moderate_depth_still_ok():
+    result = eval_str("0 + " + "(" * 100 + "1" + ")" * 100)
+    _log("100 层括号", result)
+    assert isinstance(result, ExprRes)
+    assert result.value == 1
+
+
+def test_macro_self_reference_no_hang():
+    """宏自引用曾导致死循环；化简步数上限应将其拦截为错误。需走 Interpreter（分号切分）。"""
+    interp = Interpreter("&a = &a; 0 + &a")
+    results = list(interp())
+    _log("&a = &a; 0 + &a", results[-1])
+    assert isinstance(results[-1], ErrorRes)
+    assert "步数" in str(results[-1].value)
+
+
+def test_bare_dice_prefix():
+    """缺省骰 d6 ≡ 1d6（prefix_parselets 声明的意图，此前 match 中缺失）。"""
+    result = eval_str("d1")
+    _log("d1", result)
+    assert isinstance(result, ExprRes)
+    assert result.value == 1
+    result = eval_str("d(2+4)")
+    _log("d(2+4)", result)
+    assert isinstance(result, ExprRes)
+    assert 1 <= result.value <= 6
+
+
+def test_count_not_last_is_error_not_crash():
+    """count 后跟选择器：应为带定位的 ErrorRes，而非 assert AttributeError。"""
+    result = eval_str("4d6count h1")
+    _log("4d6count h1", result)
+    assert isinstance(result, DiceLangError)
+    assert "最后一个选择器" in str(result)
 
 
 # ============================================================

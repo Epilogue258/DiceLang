@@ -396,3 +396,29 @@ class FuncCallNode(AstNode):
 
     def __str__(self) -> str:
         return f"{self.func}{self.args}"
+
+
+def tree_depth(root: AstNode) -> int:
+    """迭代式计算 AST 最大深度。
+
+    必须迭代而非递归：深度检查的对象正是"深到可能撑爆递归栈的树"，
+    若用递归实现，检查 itself 会先于被保护的环节爆栈。
+    fields() 驱动而非 __iter__()：GroupNode 的 __iter__ 顺序特殊
+    （selectors 先于 group），且 selectors 是 tuple，必须下钻容器
+    才能覆盖选择器参数里的子树（如 h(1+1+1+...)）。
+    """
+    max_depth = 0
+    stack: list[tuple[AstNode, int]] = [(root, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            max_depth = depth
+        for field in fields(node):
+            value = getattr(node, field.name)
+            if isinstance(value, AstNode):
+                stack.append((value, depth + 1))
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    if isinstance(item, AstNode):
+                        stack.append((item, depth + 1))
+    return max_depth

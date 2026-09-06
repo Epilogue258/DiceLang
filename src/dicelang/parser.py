@@ -20,6 +20,7 @@ from .astnode import (
     ThrowMod,
     UnaryOpNode,
     VarNode,
+    tree_depth,
 )  # 确保应导尽导
 from .error import ParserError
 from .statement import ErrorStmt, ExprStmt, MacroDefStmt, Statement, VarDefStmt
@@ -70,9 +71,11 @@ _KEYWORDS = frozenset(
 class Parser:
     BP_MAX = 999  # 选择器参数绑定力上限，阻止意外吃入后续 token
 
-    def __init__(self, tokens: list[Token] | None = None):
+    def __init__(self, tokens: list[Token] | None = None, max_depth: int = 200):
         self.tokens: list[Token] = tokens if tokens is not None else []
         self.pos = 0
+        self.max_depth = max_depth
+        self._depth = 0
 
         if self.tokens and self.tokens[-1].type != TokenType.EOF:
             raise ParserError("Token流必须以EOF结尾", token=self.tokens[-1] if self.tokens else None)
@@ -126,8 +129,15 @@ class Parser:
             self.pos = 0
         if self.tokens is None:
             raise ParserError("没有提供Token流")
+        self._depth = 0
         try:
-            return self.parse_to_stmt()
+            stmt = self.parse_to_stmt()
+            # 解析是递归下降，括号深度受 _depth 限制；但左深链（1+1+1+...）由迭代循环构建，
+            # 树可以任意深而不消耗解析栈——必须在此用迭代式检查兜底，否则求值/str 阶段爆栈。
+            root = getattr(stmt, "expr", None) or getattr(stmt, "value", None)
+            if isinstance(root, AstNode) and tree_depth(root) > self.max_depth:
+                raise ParserError(f"表达式嵌套过深（超过 {self.max_depth} 层）", pos=root.pos)
+            return stmt
         except ParserError as e:
             return ErrorStmt(value=e)
 
@@ -148,7 +158,9 @@ class Parser:
             elif t.type in _ASSIGN_OPS and names:
                 return offset + 1, tuple(names), t.type
             elif t.type in _KEYWORDS:
-                raise ParserError(f"{t.text} 是关键字，无法命名", token=t)
+                if names or t.type is not TokenType.DICE:
+                    raise ParserError(f"{t.text} 是关键字，无法命名", token=t)
+                return None  # 缺省骰 d6 是合法前缀，交给表达式解析
             else:
                 return None
 
@@ -207,6 +219,17 @@ class Parser:
             case TokenType.MACRO:
                 ident = self.expect(TokenType.IDENTIFIER, error=ParserError("宏引用必须跟随标识符", token=self.peek())).consume()
                 return MacroRefNode(name=ident.value, pos=token.pos, length=len(token.text) + len(ident.text))
+            case TokenType.DICE:
+                # 缺省骰：d6 ≡ 1d6（prefix_parselets 声明的意图）。
+                # 面数按中缀 DICE 的右绑定力解析，阻止 d6h2 的 h 被面数吞掉；随后照常吃选择器链。
+                sides = self.parse_expr(infix_parselets[TokenType.DICE][1])
+                return DiceNode(
+                    count=NumberNode(value=1, pos=token.pos, length=len(token.text)),
+                    sides=sides,
+                    selectors=tuple(self._parse_selectors()),
+                    pos=token.pos,
+                    length=len(token.text),
+                )
             case TokenType.EOF:
                 raise ParserError("表达式不完整，意外到达文件结尾", token=token)
             case _:
@@ -247,23 +270,31 @@ class Parser:
         Returns:
             AstNode: 返回一棵AST树，其中绑定力更高的OP总是位于树顶
         """
-        left = self.prefix_parse(self.consume())  # 消耗前缀
+        self._depth += 1
+        try:
+            if self._depth > self.max_depth:
+                raise ParserError(f"表达式嵌套过深（超过 {self.max_depth} 层）", token=self.current)
+            left = self.prefix_parse(self.consume())  # 消耗前缀
 
-        # 中缀解析
-        while True:
-            op_token = self.current  # 查看中缀
-            infix_bp = self.get_infix_bp(op_token)
-            if infix_bp is None:
-                raise ParserError(f"不能将「{op_token}」当作中缀运算符, 请检查是否遗漏运算符。", token=op_token)
+            # 中缀解析
+            while True:
+                op_token = self.current  # 查看中缀
+                infix_bp = self.get_infix_bp(op_token)
+                if infix_bp is None:
+                    raise ParserError(f"不能将「{op_token}」当作中缀运算符, 请检查是否遗漏运算符。", token=op_token)
 
-            left_bp, right_bp = infix_bp
-            if left_bp < min_bp:
-                break
+                left_bp, right_bp = infix_bp
+                if left_bp < min_bp:
+                    break
 
-            self.consume()  # 消耗中缀——在之前消耗的话会出现pos越界的情况，有点危险。
+                self.consume()  # 消耗中缀——在之前消耗的话会出现pos越界的情况，有点危险。
 
-            left = self.infix_parse(left, op_token, right_bp)
-        return left
+                left = self.infix_parse(left, op_token, right_bp)
+            return left
+        finally:
+            # 递归深度计数：每层 parse_expr 计一步，超限抛 ParserError 而非让
+            # CPython 递归限以 RecursionError 的形式穿透 parse() 边界。
+            self._depth -= 1
 
     def _parse_delimited(
         self,

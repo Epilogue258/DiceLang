@@ -5,7 +5,7 @@ from typing import Any
 
 import dicelang.astnode as ast
 
-from .astnode import AstNode, MacroRefNode, NumberNode, Roll, VarNode
+from .astnode import AstNode, MacroRefNode, NumberNode, Roll, VarNode, tree_depth
 from .error import EvaluatorError
 from .result import ErrorRes, ExprRes, MacroDefRes, Result, VarDefRes, VarInfo
 from .statement import ErrorStmt, ExprStmt, MacroDefStmt, Statement, VarDefStmt
@@ -22,6 +22,8 @@ _COND_OPS = {
 }
 _EXPLODE_LIMIT = 9
 _REROLL_LIMIT = 9
+_MAX_STEPS = 1000  # 化简循环步数上限：宏自引用等不收敛情况在此被拦截为错误而非死循环
+_DEFAULT_MAX_DEPTH = 200  # 嵌套深度上限：留足余量，既防解析递归爆栈，也防化简/str 递归爆栈
 
 
 class Evaluator:
@@ -32,11 +34,26 @@ class Evaluator:
     """
 
     def __init__(
-        self, rng: random.Random | None = None, vars: dict[str, int] | None = None, macros: dict[str, AstNode] | None = None
+        self,
+        rng: random.Random | None = None,
+        vars: dict[str, int] | None = None,
+        macros: dict[str, AstNode] | None = None,
+        max_depth: int = _DEFAULT_MAX_DEPTH,
     ):
         self.rng = rng or random.Random()
         self.context = vars if vars is not None else {}
         self.macros = macros if macros is not None else {}
+        self.max_depth = max_depth
+
+    def _check_depth(self, node: AstNode, origin: AstNode) -> None:
+        """检查当前树深，超限则报错。
+
+        每步化简后调用：宏展开会让树越化简越深，必须在 str()/simplify()
+        的递归触达深树之前拦截，否则 RecursionError 会穿透 eval 边界。
+        origin 提供报错定位（应为解析期原始根节点，携带 pos）。
+        """
+        if tree_depth(node) > self.max_depth:
+            raise EvaluatorError(f"表达式嵌套过深（超过 {self.max_depth} 层）", ast_tree=origin)
 
     def same_family(self, father: AstNode, children: list[AstNode]) -> bool:
         """判断一组节点是否均属于同一运算家族（例如都是加法、或者都是乘法）。"""
@@ -96,6 +113,10 @@ class Evaluator:
             case ast.DiceNode():
                 count = children[0].value
                 sides = children[1].value
+                if sides < 1:
+                    # 无合法面的骰子（如 1d0、1d(-6)）：结果集为空，空池求和为 0，与 0d6 一致。
+                    # 用空池而非 N 个 0 值骰：避免默认爆炸条件 value == sides 在 0 == 0 时连爆。
+                    return ast.DiceResNode(rolls=(), selectors=tuple(node.selectors))
                 rolls = tuple(Roll(value=self.rng.randint(1, sides), sides=sides) for _ in range(count))
                 # 按值降序排列
                 rolls = tuple(sorted(rolls, key=lambda r: r.value, reverse=True))
@@ -305,9 +326,13 @@ class Evaluator:
         index n刚好是第n步化简的结果。
         """
         yield str(node)
-        while not isinstance(node, NumberNode):
+        for _ in range(_MAX_STEPS):
+            if isinstance(node, NumberNode):
+                return
             node = self.simplify(node)
+            self._check_depth(node, node)
             yield str(node)
+        raise EvaluatorError("化简步数超限，表达式可能不收敛（如宏自引用）", ast_tree=node)
 
     def eval_stmt(self, stmt: Statement) -> Result:
         """根据语句类型分发求值，返回对应的 Result。"""
@@ -316,18 +341,24 @@ class Evaluator:
             case ExprStmt(value=ast):
                 steps: list[str] = []
                 node = ast
-                while True:
+                for _ in range(_MAX_STEPS):
+                    self._check_depth(node, ast)
                     steps.append(str(node))
                     if isinstance(node, NumberNode):
                         break
                     node = self.simplify(node)
+                else:
+                    raise EvaluatorError("化简步数超限，表达式可能不收敛（如宏自引用）", ast_tree=ast)
                 return ExprRes(value=node.value, steps=tuple(steps))
             case VarDefStmt(names=names, expr=expr, op=op):
                 node = expr
-                while True:
+                for _ in range(_MAX_STEPS):
+                    self._check_depth(node, expr)
                     if isinstance(node, NumberNode):
                         break
                     node = self.simplify(node)
+                else:
+                    raise EvaluatorError("化简步数超限，表达式可能不收敛（如宏自引用）", ast_tree=expr)
                 rhs = node.value
                 var_infos = []
                 for name in names:

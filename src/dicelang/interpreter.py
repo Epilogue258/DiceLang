@@ -22,12 +22,13 @@ class Interpreter:
         vars: dict[str, int] | None = None,
         macros: dict[str, AstNode] | None = None,
         rng: random.Random | None = None,
+        max_depth: int = 200,
     ):
         self.vars = vars if vars is not None else {}
         self.macros = macros if macros is not None else {}
-        self.parser = Parser()
+        self.parser = Parser(max_depth=max_depth)
         self.buffer = self.compile(text)
-        self.evaluator = Evaluator(rng=rng, vars=self.vars, macros=self.macros)
+        self.evaluator = Evaluator(rng=rng, vars=self.vars, macros=self.macros, max_depth=max_depth)
 
     def compile(self, text: str) -> list[Statement]:
         """编译文本，返回 Statement 列表。"""

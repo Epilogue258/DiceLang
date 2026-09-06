@@ -53,11 +53,16 @@ class EvaluatorError(DiceLangError):
 
     def __init__(self, message: str = "", ast_tree: AstNode | None = None, **kwargs):
         self.ast_tree = ast_tree
-        assert ast_tree.pos is not None, f"EvaluatorError 传入的 {type(ast_tree).__name__} 缺少 pos"
-        assert ast_tree.length is not None, f"EvaluatorError 传入的 {type(ast_tree).__name__} 缺少 length"
-        # 若调用方未显式传 pos/length，则从 ast_tree 自动提取
-        kwargs.setdefault("pos", ast_tree and ast_tree.pos)
-        kwargs.setdefault("length", ast_tree and ast_tree.length)
+        if ast_tree is not None:
+            # ast_tree 只提供错误上下文（哪个表达式炸了）；pos/length 允许调用方显式
+            # 指定（如标红选择器关键字而非整个骰子表达式），仅当两者都缺时才要求
+            # ast_tree 自带定位——fold 产物（如 DiceResNode）没有 pos，不能一刀切断言。
+            if kwargs.get("pos") is None:
+                assert ast_tree.pos is not None, f"EvaluatorError 传入的 {type(ast_tree).__name__} 缺少 pos"
+                kwargs.setdefault("pos", ast_tree.pos)
+            if kwargs.get("length") is None:
+                assert ast_tree.length is not None, f"EvaluatorError 传入的 {type(ast_tree).__name__} 缺少 length"
+                kwargs.setdefault("length", ast_tree.length)
         kwargs["ast_tree"] = ast_tree
         super().__init__(message, **kwargs)
 

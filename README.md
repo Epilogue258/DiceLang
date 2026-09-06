@@ -5,8 +5,8 @@ DiceLang 是一款面向桌面 RPG（跑团）场景的骰子表达式领域特�
 ```python
 from dicelang import Interpreter
 
-interp = Interpreter()
-results = list(interp("4d6h2 + 1d8 if>5 : 10"))
+interp = Interpreter("4d6h2 + 1d8 if>5 : 10")
+results = list(interp())
 # 原式: 4D6 + 1D8
 # 化简: [6, 6, 1, 1] + 1D8
 # 化简: 12 + 1D8
@@ -29,28 +29,32 @@ uv sync
 ```python
 from dicelang import Interpreter
 
-interp = Interpreter()
-
 # 基本算术
-results = list(interp("1 + 2 * 3"))
+interp = Interpreter("1 + 2 * 3")
+results = list(interp())
 results[-1].value  # 7
 
 # 骰子投掷
-results = list(interp("3d6"))
+interp = Interpreter("3d6")
+results = list(interp())
 results[-1].value  # 如 13
 
 # 骰子 + 选择器：投 4d6 取最高 2 个
-results = list(interp("4d6h2"))
+interp = Interpreter("4d6h2")
+results = list(interp())
 results[-1].value  # 如 12
 
-# 变量定义
-interp("hp = 100; ac = 15")
-results = list(interp("hp - ac"))
+# 变量定义与引用（多语句用分号分隔，依次求值）
+interp = Interpreter("hp = 100; ac = 15; hp - ac")
+results = list(interp())
 results[-1].value  # 85
 
-# 宏定义
-interp("&fireball = 8d6")
-results = list(interp("&fireballh3"))
+# 宏定义后引用（& 开头的语句是宏定义，引用须内嵌于表达式）
+interp = Interpreter("&fireball = 8d6")
+list(interp())
+interp.append("0 + &fireball")
+results = list(interp())
+results[-1].value  # 如 22（每次引用重新投骰）
 ```
 
 Interpreter 是可迭代的生成器，每次迭代产出一个 `Result`。每个 `ExprRes` 包含 `.value`（最终值）和 `.steps`（化简过程）。
@@ -105,6 +109,10 @@ Interpreter 是可迭代的生成器，每次迭代产出一个 `Result`。每�
 2d(4d2)      → 先投 4d2 决定面数，再投 2 个该面数骰
 1d20 + 5     → 投 1 个 20 面骰 + 5
 ```
+
+面数小于 1 的骰子（如 `1d0`、`1d(-6)`）没有合法骰值，结果恒为 **0**（空骰池求和，与 `0d6` 一致）。
+
+骰数缺省为 1：`d6` 等价于 `1d6`，也支持选择器链（如 `d20h1`）。
 
 嵌套骰子可见中间步骤：`3d6d8` → `[6,1,1]D8` → `[掷8d8结果]` → 求和。
 
@@ -161,10 +169,10 @@ N 可以是任意表达式（含骰子），如 `h(1d6)`、`if>(3d6)`。
 
 括号表达式支持：`e(1d6)`、`e(3d6)>=5` 等动态参数。
 
-```python
-interp("4d6!")          # 满值爆炸
-interp("4d6e3>=5")      # 至多 3 次 >=5 爆炸
-interp("3d6 e(1d6)")    # 爆炸次数由 1d6 决定
+```text
+"4d6!"          # 满值爆炸
+"4d6e3>=5"      # 至多 3 次 >=5 爆炸
+"3d6 e(1d6)"    # 爆炸次数由 1d6 决定
 ```
 
 #### 3.6 重掷：`re` / `reroll`
@@ -179,10 +187,10 @@ interp("3d6 e(1d6)")    # 爆炸次数由 1d6 决定
 
 重掷链用 `|` 分隔显示：`4d6re` → `[6|3, 5|2, 2|6, 1|4]`。
 
-```python
-interp("4d6re")         # 全重掷一次
-interp("4d6re<3")       # 只重掷 <3 的骰子
-interp("3d6 re h1")     # 重掷后选最高
+```text
+"4d6re"         # 全重掷一次
+"4d6re<3"       # 只重掷 <3 的骰子
+"3d6 re h1"     # 重掷后选最高
 ```
 
 #### 3.7 最终求和规则
@@ -236,16 +244,14 @@ interp("3d6 re h1")     # 重掷后选最高
 
 ```python
 # 定义与引用
-interp("hp = 50")
-interp("hp + 20")    # 70
+list(Interpreter("hp = 50; hp + 20")())[-1].value    # 70
 
 # 复合赋值
-interp("hp = 50")
-interp("hp += d6")   # hp 增加 1d6 的投掷结果
-interp("hp -= 10")   # hp 减少 10
+list(Interpreter("hp = 50; hp += d6")())   # hp 增加 1d6 的投掷结果
+list(Interpreter("hp = 50; hp -= 10")())   # hp 减少 10
 
 # 多变量同时赋值
-interp("a, b, c = 1, 2, 3")   # 同时赋给 a, b, c
+list(Interpreter("a, b, c = 1, 2, 3")())   # 同时赋给 a, b, c
 ```
 
 支持的复合赋值符：`=` `+=` `-=` `*=` `/=` `%=` `^=`。
@@ -255,20 +261,21 @@ interp("a, b, c = 1, 2, 3")   # 同时赋给 a, b, c
 宏是**未求值的 AST 片段**，引用时展开并参与求值。与变量不同，宏保持骰子的随机性——每次引用都会重新投骰。
 
 ```python
-interp("&gbm = 1d20 + 5")
-interp("&gbm")        # 如 18（1d20=13 + 5）
-interp("&gbm")        # 如 9（1d20=4 + 5）—— 每次引用重新投骰
+interp = Interpreter("&gbm = 1d20 + 5")
+list(interp())
+interp.append("0 + &gbm"); list(interp())[-1].value  # 如 18（1d20=13 + 5）
+interp.append("0 + &gbm"); list(interp())[-1].value  # 如 9（1d20=4 + 5）—— 每次引用重新投骰
 
 # 多名称宏
-interp("&atk, &dmg = 1d20, 2d6+3")
+list(Interpreter("&atk, &dmg = 1d20, 2d6+3")())
 ```
 
 ### 7. 函数调用
 
-```python
-interp("max(3d6, 1d20)")   # 取 3d6 和 1d20 的最大值
-interp("min(1d8, 5)")      # 取 1d8 和 5 的最小值
-interp("max(4d6h2, 1d20)") # 先取 4d6 最高的 2 个求和，再和 1d20 比较
+```text
+"max(3d6, 1d20)"    # 取 3d6 和 1d20 的最大值
+"min(1d8, 5)"       # 取 1d8 和 5 的最小值
+"max(4d6h2, 1d20)"  # 先取 4d6 最高的 2 个求和，再和 1d20 比较
 ```
 
 ## 技术架构
@@ -286,6 +293,8 @@ DiceLang 采用三层流水线：
 - **Parser**：Pratt Parsing，`parse()` 永不抛异常
 - **Evaluator**：逐步化简，`eval()` 永不抛异常
 - **Interpreter**：统一入口，管理编译+求值
+
+表达式嵌套深度受 `max_depth`（默认 200，`Interpreter`/`Parser`/`Evaluator` 均可调）限制，超出返回错误；化简循环有步数上限，宏自引用等不收敛情况会被拦截为错误而非死循环。
 
 ### 错误体系
 
@@ -313,6 +322,7 @@ DiceLang/
 │   ├── interpreter.py   # 解释器
 │   ├── statement.py     # Statement 类型
 │   ├── result.py        # Result 类型
+│   ├── serialize.py     # AST/状态 JSON 序列化
 │   └── error.py         # 错误体系
 ├── test/
 │   ├── unit/

@@ -3,6 +3,21 @@
 日期：2026-09-06
 范围：错误契约（边界"永不抛异常"）的有效性、全模块异常逃逸排查、序列化往返完整性。
 
+## 修复状态总览（2026-09-06 第一批修复后）
+
+| 编号 | 缺陷 | 状态 |
+|---|---|---|
+| P0-1 | 宏自引用死循环 | ✅ 护栏已加（化简步数上限，拦截为 ErrorRes）；结构性修复（定义期校验+展开）待设计拍板 |
+| P0-2 | family 谎报 → AttributeError | ⬜ 待修（family 诚实化，牵动步骤快照） |
+| P1-1 | 骰子面数 < 1 → ValueError 逃逸 | ✅ 已修复（`sides < 1` → 空骰池，`1d0`/`1d(-6)` 恒为 0） |
+| P1-2 | 深嵌套 → RecursionError 逃逸 | ✅ 已修复（`max_depth` 默认 200：解析递归计数 + 解析后迭代检查 + 求值逐步检查） |
+| P1-3 | `4d6count h1` 等 pos 缺失节点触发 assert AttributeError | ✅ 已修复（EvaluatorError 断言条件化：显式 pos/length 优先） |
+| P1-4 | 裸骰 `d6` 未实现（prefix_parselets 有意图、match 无分支） | ✅ 已修复（缺省骰 `d6` ≡ `1d6`，含选择器链） |
+| P2-1 | 序列化注册表缺口 | ⬜ 待修（一行：注册 result/error 模块） |
+| P2-2 | 未知字段静默丢弃 + 版本戳缺失 | ⬜ 待修 |
+| P3-1 | README API 示例错误 / 结构缺 serialize.py | ✅ 已修正（全部示例改为可运行写法并逐条验证） |
+| P3-3 | pytest-benchmark 插件假死 | ⬜ 按维护者决定不写入文档，自行排查 |
+
 ## 一、审计方法
 
 **契约定义**（todo.md 架构约定）：三层边界 `Lexer → Parser.parse() → Evaluator.eval() → Interpreter.interpret()` 永不抛异常，总是返回包装类型（ErrorStmt/ErrorRes）。`DiceLangError` 及其子类是**预期内的领域失败**（数据的一部分）；其他任何异常到达边界之外即为**违约，视同 bug**。
@@ -105,6 +120,22 @@ list(interp())                    # ← 死循环，CPU 100%，内存随 steps �
 
 - A. 文档化语言限制（"嵌套深度 ≤ ~300"），超限行为未定义。多数 DSL 的做法，但违约依旧。
 - B.（推荐）解析层加深度计数器（Lexer 或 Parser 内递归深度 > 阈值时抛 `ParserError`）→ 是 `DiceLangError`，边界自动包装为 `ErrorStmt`，契约恢复。成本极低，阈值给足余量（如 200）。
+
+### P1-3 pos 缺失节点触发 assert → AttributeError（违约；审计后补发现）
+
+**复现**：`4d6count h1`（count 后跟选择器）→ `AssertionError: EvaluatorError 传入的 DiceResNode 缺少 pos`。
+
+**根因**：`EvaluatorError.__init__` 无条件断言 `ast_tree.pos`（`error.py:56-57`），而 `DiceResNode` 只在 fold 中创建、pos 恒为 None（`evaluator.py` 的 DiceNode 折叠分支不传 pos）。count 分支明明显式传了 `pos=mod.pos`（指向选择器关键字），断言仍先炸在 ast_tree 上。
+
+**方案**：断言条件化——ast_tree 提供上下文，pos/length 允许调用方显式指定，仅当两者都缺时才要求 ast_tree 自带定位。已按此修复。
+
+### P1-4 裸骰 `d6` 未实现（功能缺陷；审计后补发现）
+
+**复现**：`d6` → "d 是关键字，无法命名"；`hp += d6` → "不能将「d」当作前缀运算符"。原 README 的 `hp += d6` 示例一直不可运行。
+
+**根因**：`prefix_parselets` 表声明了 `DICE: 60  # 缺省骰 d6 = 1d6` 的意图，但 `prefix_parse` 的 match 没有 DICE 分支；语句首的 DICE 还会被 `_scan_def_names` 当作关键字命名直接拒绝。
+
+**方案**：`prefix_parse` 补 DICE 分支（面数按中缀 DICE 右绑定力 71 解析，阻止 `d6h2` 的 h 被面数吞掉，随后照常吃选择器链）；`_scan_def_names` 对语句首、名为空且类型为 DICE 的关键字放行给表达式解析。已按此修复，`d6`/`d(2+4)`/`hp += d6` 全部可用。
 
 ---
 
