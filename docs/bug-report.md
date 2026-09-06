@@ -8,7 +8,7 @@
 | 编号 | 缺陷 | 状态 |
 |---|---|---|
 | P0-1 | 宏自引用死循环 | ✅ 已修复（定义期校验 + 当即绑定展开，环结构性不可表示；步数上限保留为纵深防御） |
-| P0-2 | family 谎报 → AttributeError | ⬜ 待修（family 诚实化，牵动步骤快照） |
+| P0-2 | family 谎报 → AttributeError | 🔍 分析完成，推荐"就绪谓词"方案（见 docs/family-report.md），待拍板实现 |
 | P1-1 | 骰子面数 < 1 → ValueError 逃逸 | ✅ 已修复（`sides < 1` → 空骰池，`1d0`/`1d(-6)` 恒为 0） |
 | P1-2 | 深嵌套 → RecursionError 逃逸 | ✅ 已修复（`max_depth` 默认 200：解析递归计数 + 解析后迭代检查 + 求值逐步检查） |
 | P1-3 | `4d6count h1` 等 pos 缺失节点触发 assert AttributeError | ✅ 已修复（EvaluatorError 断言条件化：显式 pos/length 优先） |
