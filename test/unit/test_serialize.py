@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import fields
 
 import pytest
 
@@ -13,7 +14,6 @@ from dicelang import astnode as ast
 from dicelang.serialize import (
     dumps,
     from_dict,
-    load,
     load_macros,
     load_state,
     load_vars,
@@ -209,16 +209,17 @@ class TestAstNodes:
     def test_group_node(self):
         node = ast.GroupNode(
             group=[ast.NumberNode(value=1), ast.NumberNode(value=2)],
-            selectors=(),
         )
         _roundtrip(node)
 
-    def test_group_with_selectors(self):
-        node = ast.GroupNode(
-            group=[ast.NumberNode(value=1), ast.NumberNode(value=2)],
-            selectors=(ast.HighestMod(count=ast.NumberNode(value=1)),),
-        )
-        _roundtrip(node)
+    def test_group_node_no_selectors_field(self):
+        """`GroupNode` 不再携带选择器：`selectors` 字段已移除，构造即报错。"""
+        assert "selectors" not in {f.name for f in fields(ast.GroupNode)}
+        with pytest.raises(TypeError):
+            ast.GroupNode(  # type: ignore[call-arg]
+                group=[ast.NumberNode(value=1)],
+                selectors=(ast.HighestMod(count=ast.NumberNode(value=1)),),
+            )
 
     def test_condition_mod(self):
         node = ast.ConditionMod(

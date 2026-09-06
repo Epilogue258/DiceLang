@@ -11,7 +11,6 @@ from dicelang.astnode import (
     LowestMod,
     MapMod,
     NumberNode,
-    ThrowMod,
     UnaryOpNode,
 )
 from dicelang.error import DiceLangError, ParserError, TodoError
@@ -267,20 +266,28 @@ def test_selectors_in_arithmetic():
 
 
 # ============================================================
-# 括号 + 选择器
+# 括号：只做优先级分组，不再接受选择器
 # ============================================================
+# 历史：`(3d6)h2` 曾把选择器"分发"到组内骰子上。分发已整体移除，
+# 残留的选择器 token 现在由 parse_expr 的中缀循环报错。见 docs/family-improvement.md。
 
 
-def test_paren_single_dice_with_selector():
-    """(3d6)h2 → GroupNode 包裹 DiceNode，selectors 挂在 GroupNode"""
-    result = parse_or_error("(3d6)h2")
-    _log("(3d6)h2", result)
-    assert isinstance(result, GroupNode)
-    assert len(result.group) == 1
-    assert isinstance(result.group[0], DiceNode)
-    assert len(result.selectors) == 1
-    assert isinstance(result.selectors[0], HighestMod)
-    assert result.selectors[0].count.value == 2
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "(3d6)h2",  # 组内单骰 + 选择器
+        "(1d8+1d6)h1",  # 组内表达式 + 选择器
+        "(1+2d6)h1",  # 组内混合 + 选择器
+        "(2d8+1d6+2) h1 if >4 : 2 l1 t",  # 选择器链
+        "(1+2)re",  # 重掷
+    ],
+)
+def test_paren_rejects_selectors(expr):
+    """括号后跟选择器 → ParserError（回退到通用的"不支持的中缀操作"）。"""
+    result = parse_or_error(expr)
+    _log(expr, result)
+    assert isinstance(result, ParserError)
+    assert "中缀" in str(result)
 
 
 def test_paren_single_dice_bare():
@@ -292,47 +299,20 @@ def test_paren_single_dice_bare():
     assert isinstance(result.group[0], DiceNode)
     assert result.group[0].count.value == 2
     assert result.group[0].sides.value == 8
-    assert result.selectors == ()
-
-
-def test_paren_complex_with_selectors():
-    """(2d8+1d6+2) h1 if >4 : 2 l1 t → 全部 5 个选择器链挂在 GroupNode"""
-    result = parse_or_error("(2d8+1d6+2) h1 if >4 : 2 l1 t")
-    _log("(2d8+1d6+2) h1 if >4 : 2 l1 t", result)
-    assert isinstance(result, GroupNode)
-    assert len(result.selectors) == 5
-    assert isinstance(result.selectors[0], HighestMod)
-    assert result.selectors[0].count.value == 1
-    assert isinstance(result.selectors[1], ConditionMod)
-    assert result.selectors[1].condition == TokenType.GT
-    assert result.selectors[1].threshold.value == 4
-    assert isinstance(result.selectors[2], MapMod)
-    assert result.selectors[2].map_to.value == 2
-    assert isinstance(result.selectors[3], LowestMod)
-    assert result.selectors[3].count.value == 1
-    assert isinstance(result.selectors[4], ThrowMod)
-
-
-def test_paren_expr_with_selector():
-    """(1d8+1d6)h1 → GroupNode 包裹 BinaryOpNode，selectors 挂在 GroupNode"""
-    result = parse_or_error("(1d8+1d6)h1")
-    _log("(1d8+1d6)h1", result)
-    assert isinstance(result, GroupNode)
-    assert len(result.group) == 1
-    assert isinstance(result.group[0], BinaryOpNode)
-    assert len(result.selectors) == 1
-    assert isinstance(result.selectors[0], HighestMod)
-    assert result.selectors[0].count.value == 1
 
 
 def test_paren_expr_no_selector():
-    """(1d8+1d6) → GroupNode 包裹 BinaryOpNode，无 selectors"""
+    """(1d8+1d6) → GroupNode 包裹 BinaryOpNode"""
     result = parse_or_error("(1d8+1d6)")
     _log("(1d8+1d6)", result)
     assert isinstance(result, GroupNode)
     assert len(result.group) == 1
     assert isinstance(result.group[0], BinaryOpNode)
-    assert result.selectors == ()
+
+
+def test_paren_no_selector_field():
+    """GroupNode 不再有 selectors 字段（分发已移除）。"""
+    assert not hasattr(GroupNode, "selectors")
 
 
 # ============================================================
@@ -472,3 +452,21 @@ def test_intentional_bad_tokens_failure(source):
     result = parse_or_error_without_lexer(source)
     _log(str(source), result)
     assert not isinstance(result, (ParserError, TodoError))
+
+
+# ============================================================
+# 空 token 流：属输入问题（ParserError），不得以 IndexError 穿透
+# ============================================================
+
+
+@pytest.mark.parametrize("tokens", [[], None])
+def test_empty_token_stream_is_parser_error(tokens):
+    """parse() 对空/未提供 token 流应返回 ErrorStmt，而非抛出 IndexError。
+
+    契约「Parser.parse() 保证不抛异常」：空输入属**领域失败**，须由 ParserError 兜住。
+    历史 bug：`__init__` 把 tokens 默认置为 `[]`（非 None），使 `is None` 判断失效，
+    且末尾抛的是 SyntaxError，实际会以 IndexError 穿透边界。
+    """
+    stmt = Parser(tokens).parse()
+    assert isinstance(stmt, ErrorStmt)
+    assert isinstance(stmt.value, ParserError)

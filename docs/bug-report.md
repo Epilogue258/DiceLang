@@ -8,7 +8,7 @@
 | 编号 | 缺陷 | 状态 |
 |---|---|---|
 | P0-1 | 宏自引用死循环 | ✅ 已修复（定义期校验 + 当即绑定展开，环结构性不可表示；步数上限保留为纵深防御） |
-| P0-2 | family 谎报 → AttributeError | ✅ 已修复（is_reduced 就绪谓词，见 docs/family-report.md；节奏条件②原样保留；嵌套组分发 reconstruct 坑一并修复） |
+| P0-2 | family 谎报 → AttributeError | ✅ 已修复（is_reduced 就绪谓词，见 docs/family-report.md；节奏条件②原样保留。原报告的"嵌套组分发 reconstruct 坑"已随 2026-10-06 括号选择器分发整体移除而消失，见 docs/family-improvement.md） |
 | P1-1 | 骰子面数 < 1 → ValueError 逃逸 | ✅ 已修复（`sides < 1` → 空骰池，`1d0`/`1d(-6)` 恒为 0） |
 | P1-2 | 深嵌套 → RecursionError 逃逸 | ✅ 已修复（`max_depth` 默认 200：解析递归计数 + 解析后迭代检查 + 求值逐步检查） |
 | P1-3 | `4d6count h1` 等 pos 缺失节点触发 assert AttributeError | ✅ 已修复（EvaluatorError 断言条件化：显式 pos/length 优先） |
@@ -21,6 +21,30 @@
 ## 一、审计方法
 
 **契约定义**（todo.md 架构约定）：三层边界 `Lexer → Parser.parse() → Evaluator.eval() → Interpreter.interpret()` 永不抛异常，总是返回包装类型（ErrorStmt/ErrorRes）。`DiceLangError` 及其子类是**预期内的领域失败**（数据的一部分）；其他任何异常到达边界之外即为**违约，视同 bug**。
+
+**契约的推论（2026-10-07 澄清）**：既然 `DiceLangError` = 「预期内的领域失败」，那么**违反设计前提的程序缺陷绝不能用它表达**——否则会被 `eval()` 吞成 `ErrorRes`，让本报告赖以抓 bug 的 fuzz oracle（`except DiceLangError: 放过 / except Exception: pytest.fail`）失效。据此统一为两大互斥家族，判据是「**该失败能否由合法输入触发**」：
+
+| 家族 | 语义 | 成员 | 边界行为 |
+|---|---|---|---|
+| `DiceLangError` | 预期内的**领域失败**（属输入数据） | `LexerError` / `ParserError` / `EvaluatorError` / `TodoError` | 被 `eval()` 吞成 `ErrorRes` |
+| `InternalError`（**刻意不继承前者**） | **程序缺陷**（违反设计前提/内部不变量） | `NonConvergenceError`；（`DiceResNode.value` 未就绪时的取值守卫） | 穿透边界，被 fuzz 捕获 |
+
+本轮据此修正的三处：
+
+1. **简化不收敛（步数超限）**：`EvaluatorError` → `NonConvergenceError`。这是一处历史化石——P0-1 之前宏自引用是**用户可构造**的非收敛来源（故当时是领域失败），P0-1 使宏环结构性不可表示后前提失效，错误类型却没跟着改。
+2. **`DiceResNode.value` 未就绪时取值**：`AttributeError` → `InternalError`。门控放行了未就绪节点属求值器缺陷；用 `AttributeError` 会被误读为"属性不存在"、并诱导调用方退回 `hasattr` 式判断（而就绪性的唯一判据是 `is_reduced`）。
+3. **空 token 流**：`Parser.parse()` 对空输入实际以 `IndexError` 穿透（`__init__` 把 tokens 默认置 `[]` 而非 `None`，使 `is None` 判断失效；末尾又抛 `SyntaxError` 而非 `ParserError`）——**违反「parse() 永不抛异常」的契约**。已改为在 `parse()` 入口以 `ParserError` 兜住（属输入问题）。
+
+对照：`max_depth` 超限仍是 `ParserError`/`EvaluatorError`——它**用户可触发**、属预期内失败。详见 `src/dicelang/error.py` 顶部/底部注释。
+
+**本轮未改动的非 `DiceLangError` 站点（经审查，维持或待决）**：
+
+| 站点 | 现状 | 判断 |
+|---|---|---|
+| `serialize.py:191/203` `ValueError`（未知的类 / 缺字段） | 抛裸 `ValueError` | **待决**：serialize 不在 eval 边界内、无"永不抛异常"契约。损坏/跨版本文件属输入问题，若要统一可引入 `SerializeError(DiceLangError)`。但"未知的类"也可能是 `_CLS_REGISTRY` 注册缺口（P2-1：未注册 result/error 模块）的**症状**——即缺陷伪装成数据错误。建议先修 P2-1 再定夺。 |
+| `error.py` 的 `assert`（pos/length 定位断言） | `AssertionError` | ✅ 维持：内部不变量，已是非 `DiceLangError`，正确。（可选择性统一到 `InternalError`，收益甚微。） |
+| `TodoError` | 继承 `DiceLangError` | ✅ 维持：未实现功能的命中是**当前构建的预期输出**，被 `ErrorRes` 优雅降级是合理设计。 |
+| `fold` 的 `children[0]/[1]` 等潜在 `IndexError`、深树 `RecursionError` | 裸内建异常 | ✅ 维持：均为"本不该发生"的程序缺陷，已天然属于非 `DiceLangError` 家族；如要统一识别可改抛 `InternalError`。 |
 
 **这条契约本身就构成了审计的测试 oracle**：fuzz 测试里 `except Exception: pytest.fail()` 之所以能精确抓真 bug，正是因为契约把"预期失败"和"程序错误"切开了。
 
@@ -84,7 +108,7 @@ list(interp())                    # ← 死循环，CPU 100%，内存随 steps �
 
 `evaluator.py:293-297` 的折叠闸门由两个条件组成：`all(child.family == ALL)` 检查**化简后**的子节点，而 `same_family(node, node.children)` 检查**原始**子节点——原始子节点上谎报的 ALL 使闸门放行，`fold` 的二元/函数分支随即对未归约节点取 `.value`，炸出 `AttributeError`（不在 `eval()` 的 `except EvaluatorError` 范围内，直接穿透）。
 
-嵌套括号路径不同：`_distribute_selectors`（`evaluator.py:113-128`）透过 `GroupNode.__iter__`（先 yield 选择器再 yield group，`astnode.py:322-325`）递归，把外层选择器也分发进了内层选择器的子表达式，产生含 `HighestMod` 的畸形状态。
+嵌套括号路径不同：`_distribute_selectors`（当时 `evaluator.py:113-128`，**该方法已于 2026-10-06 随"括号选择器分发整体移除"被删除**）透过 `GroupNode.__iter__`（先 yield 选择器再 yield group，`astnode.py:322-325`）递归，把外层选择器也分发进了内层选择器的子表达式，产生含 `HighestMod` 的畸形状态。
 
 **方案**
 

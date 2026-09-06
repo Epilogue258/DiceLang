@@ -1,5 +1,20 @@
-from .astnode import AstNode
-from .tokens import Token
+"""DiceLang 异常定义。
+
+异常分两大互斥家族（判据：**该失败能否由合法输入触发**）：
+
+- ``DiceLangError`` — 预期内的**领域失败**（属输入数据）。可由合法输入触发，
+  由边界（``Evaluator.eval``）包装成 ``ErrorRes`` 交给上层渲染。
+- ``InternalError`` — **程序缺陷**（违反设计前提/内部不变量）。不应由合法输入触发，
+  刻意**不继承** ``DiceLangError``，从而穿透边界、被 fuzz 的 ``except Exception`` 捕获。
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # 仅为类型标注；运行时不导入，避免 astnode → error 的循环依赖
+    from .astnode import AstNode
+    from .tokens import Token
 
 
 class DiceLangError(Exception):
@@ -72,3 +87,47 @@ class TodoError(DiceLangError):
         if not message:
             message = "这是条TODO错误, 理论上在上线时项目内不应有任何除此以外的引用。"
         super().__init__(message, **kwargs)
+
+
+# ============================================================================
+# 以下异常**刻意不继承 DiceLangError**。
+#
+# 约定：DiceLangError 的语义是「预期内的领域失败」——属于输入数据的一部分，
+# 由求值边界（Evaluator.eval）包装成 ErrorRes 交给上层渲染。它意味着
+# 「用户写的东西不合法」，而不是「程序有缺陷」。
+#
+# 反之，违反设计前提的**程序缺陷**必须用一个非 DiceLangError 的异常表达，
+# 从而：
+#   1. 穿透 eval() 的 `except EvaluatorError` 边界，不被吞成 ErrorRes；
+#   2. 被 fuzz 的 `except Exception: pytest.fail` 捕获，而不是伪装成一条合法结果。
+#
+# 判据（唯一）：**该失败能否由合法输入触发。** 不能（=违约）→ 归本家族；
+# 能（=用户写了不合法的东西）→ 归 DiceLangError。
+# ============================================================================
+
+
+class InternalError(RuntimeError):
+    """程序缺陷基类：违反设计前提或内部不变量。
+
+    **刻意不继承 DiceLangError**——命中本类意味着 DiceLang 实现有 bug，
+    而非用户输入不合法。它必须穿透 eval() 边界并被 fuzz 捕获。
+
+    新增"本不该发生"的防御性检查时，请继承本类，而不要新建一个继承
+    DiceLangError 的异常——那会让它重新伪装成 ErrorRes，令安全网失效。
+    """
+
+    def __init__(self, message: str = "", **kwargs):
+        super().__init__(message)
+
+
+class NonConvergenceError(InternalError):
+    """化简步数超限：违反「任何合法输入必然收敛」这一设计前提。
+
+    为什么是程序缺陷而非领域失败：整个折门控（simplify/fold）的设计、错误分类与
+    测试**都以「一定收敛」为前提**，收敛性由实现保证（P0-1 已使宏环结构性不可表示，
+    用户输入不再能构造不终止的重写链）。故命中步数上限 = 求值器自身引入了不收敛的
+    重写规则 = 违约，不是「用户输入不合法」。
+    """
+
+    def __init__(self, message: str = "", **kwargs):
+        super().__init__(message)

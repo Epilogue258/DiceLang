@@ -7,6 +7,8 @@
 
 import random
 
+import pytest
+
 from dicelang.error import DiceLangError
 from dicelang.evaluator import Evaluator
 from dicelang.lexer import Lexer
@@ -186,22 +188,24 @@ def test_selector_dynamic_if():
 # ============================================================
 
 
-def test_paren_h2():
-    """(3d6)h2→ 无括号全分组 → h2标记最高2 → 求和。
+def test_paren_rejects_selector():
+    """(3d6)h2 → 括号不接受选择器，回退为通用的中缀错误。
 
-    第三步组内唯一元素已值就绪（DiceRes 无选择器），冗余括号按
-    is_reduced 规则剥除；第二步元素带未执行选择器，括号保留。
+    分发（把选择器下推到组内每颗骰子）已整体移除，见 docs/family-improvement.md。
+    正确写法是直接把选择器写在骰子上：3d6h2。
     """
-    steps = eval_steps("(3d6)h2")
-    _log("(3d6)h2", steps)
-    assert steps == ["(3D6)h2", "([6, 1, 1] h2)", "[(6), (1), 1]", "7"]
+    with pytest.raises(AssertionError, match="期望 ExprRes"):
+        eval_steps("(3d6)h2")
 
 
-def test_paren_expr_with_selector():
-    """(1d8+1d6)h1 → 分发 → 1d8h1 + 1d6h1 → 3"""
-    steps = eval_steps("(1d8+1d6)h1")
-    _log("(1d8+1d6)h1", steps)
-    assert steps[-1] == "3"
+def test_paren_selector_hint():
+    """报错文案应指向 token 本身，便于定位。"""
+    from dicelang.error import ParserError
+
+    stmt = Parser(Lexer.tokenize("(3d6)h2")).parse()
+    assert hasattr(stmt, "value")
+    assert isinstance(stmt.value, ParserError)
+    assert "HIGHEST" in str(stmt.value) or "中缀" in str(stmt.value)
 
 
 def test_paren_no_selector():
@@ -371,3 +375,13 @@ def test_explode_if_map():
         "[(6), D6!3, (6), D6!2, 1, 1] :2",
         "[2, D6!3, 2, D6!2, 1, 1]", "11",
     ]
+
+
+# ============================================================
+# S1 已随分发移除而消解
+# ============================================================
+# 原 S1 缺陷（`_distribute_selectors` 对 NumberNode 原样返回，导致
+# `(1+2d6)h1` 中常数 1 逃出选择器作用域）已不再是缺陷：
+# 分发整体移除后，`(...)` 后面的选择器直接报解析错误，不存在
+# "静默失效" 的中间状态。此处不再需要 xfail 钉板。
+

@@ -7,7 +7,7 @@ from typing import Any
 import dicelang.astnode as ast
 
 from .astnode import AstNode, MacroRefNode, NumberNode, Roll, VarNode, tree_depth
-from .error import EvaluatorError
+from .error import EvaluatorError, NonConvergenceError
 from .result import ErrorRes, ExprRes, MacroDefRes, Result, VarDefRes, VarInfo
 from .statement import ErrorStmt, ExprStmt, MacroDefStmt, Statement, VarDefStmt
 from .tokens import TokenType
@@ -23,8 +23,23 @@ _COND_OPS = {
 }
 _EXPLODE_LIMIT = 9
 _REROLL_LIMIT = 9
-_MAX_STEPS = 1000  # 化简循环步数上限：宏自引用等不收敛情况在此被拦截为错误而非死循环
+_MAX_STEPS = 1000  # 化简循环步数上限：命中即代表求值器引入了不终止的重写规则（见 NonConvergenceError）
 _DEFAULT_MAX_DEPTH = 200  # 嵌套深度上限：留足余量，既防解析递归爆栈，也防化简/str 递归爆栈
+
+
+def _nonconvergence_msg(node: AstNode, cap: int = 300) -> str:
+    """构造非收敛错误的诊断信息：带上卡住时的表达式形态（截断）便于复现。
+
+    与非收敛的语义一致——这是求值器缺陷，信息面向开发者而非终端用户，
+    因此直接内联"卡住的样子"，而非走 DiceLangError 的 pos/length 渲染通道。
+    """
+    text = str(node)
+    if len(text) > cap:
+        text = text[:cap] + "…"
+    return (
+        f"化简步数超限（{_MAX_STEPS} 步），表达式未收敛——这是求值器缺陷"
+        f"（存在不终止的重写规则），不是输入错误。卡住的形态：{text}"
+    )
 
 
 class Evaluator:
@@ -75,9 +90,7 @@ class Evaluator:
             if isinstance(value, AstNode):
                 new_attrs.append(self._expand_macros(value))
             elif isinstance(value, (list, tuple)):
-                new_attrs.append(type(value)(
-                    self._expand_macros(item) if isinstance(item, AstNode) else item for item in value
-                ))
+                new_attrs.append(type(value)(self._expand_macros(item) if isinstance(item, AstNode) else item for item in value))
             else:
                 new_attrs.append(value)
         return AstNode.reconstruct(node, new_attrs)
@@ -121,12 +134,9 @@ class Evaluator:
                         return NumberNode(value=-children[0].value)
                     case _:  # pragma: no cover
                         raise EvaluatorError(f"不支持的一元运算符: {node.op}", ast_tree=node)
-            case ast.GroupNode(selectors=selectors):
-                if not selectors:
-                    return children[0]
-                # 递归将 selectors 分发给内部所有 DiceNode，返回空选择器的 GroupNode
-                new_group = [self._distribute_selectors(c, selectors) for c in node.group]
-                return ast.GroupNode(group=new_group, selectors=(), pos=node.pos, length=node.length)
+            case ast.GroupNode():
+                # 括号只做优先级分组，子节点化简完毕后自身即透明。
+                return children[0]
 
             case ast.FuncCallNode():
                 values = [c.value for c in children]
@@ -157,36 +167,6 @@ class Evaluator:
                 return node.reconstruct(node, attrs)
             case _:  # pragma: no cover
                 raise EvaluatorError(f"无法折叠的节点: {node}", ast_tree=node)
-
-    def _distribute_selectors(self, node: AstNode, selectors: tuple[ast.ModifierNode, ...]) -> AstNode:
-        """递归将 selectors 附加到子树中所有 DiceNode 上。"""
-        if isinstance(node, ast.DiceNode):
-            new_sel = tuple(node.selectors) + selectors
-            return ast.DiceNode(
-                count=node.count,
-                sides=node.sides,
-                selectors=new_sel,
-                pos=node.pos,
-                length=node.length,
-            )
-        if isinstance(node, ast.NumberNode):
-            return node  # 常数无选择器
-        # 走 fields() 而非 __iter__()：GroupNode.__iter__ 先 yield 选择器后 yield group，
-        # 而其覆写的 reconstruct 把 attrs 全部当 group 字段——两者叠加会把选择器
-        # 溢入 group 字段（((2d6)h1)h2 的畸形来源）。基类 reconstruct 按 fields 顺序
-        # zip，与 fields 遍历严格对齐。
-        new_attrs: list[Any] = []
-        for field in fields(node):
-            value = getattr(node, field.name)
-            if isinstance(value, AstNode):
-                new_attrs.append(self._distribute_selectors(value, selectors))
-            elif isinstance(value, (list, tuple)):
-                new_attrs.append(type(value)(
-                    self._distribute_selectors(item, selectors) if isinstance(item, AstNode) else item for item in value
-                ))
-            else:
-                new_attrs.append(value)
-        return AstNode.reconstruct(node, new_attrs)
 
     def _mod_value(self, child: AstNode) -> int | None:
         """从 modifier 子节点提取 int 值，非 NumberNode/DiceResNode(no sel) 返回 None。"""
@@ -341,20 +321,20 @@ class Evaluator:
         if isinstance(node, NumberNode):
             return node
 
-        # GroupNode 带选择器：先将选择器分发到内部 DiceNode，再走正常路径
-        if isinstance(node, ast.GroupNode) and node.selectors:
-            raw = [self._distribute_selectors(c, node.selectors) for c in node.group]
-            node = ast.GroupNode(group=raw, selectors=(), pos=node.pos, length=node.length)
-
         # 不是 AstNode 的原子元素直接返回——simplify 可能递归化简子元素，
         # 但非 AstNode 的叶子节点（如 selector 的 int 参数）无需处理
         simplified_attr: list[AstNode | object] = [self.simplify(child) for child in node]
         simplified_child: list[AstNode] = [child for child in simplified_attr if isinstance(child, AstNode)]
         # 其实我想用filter的, 但是filter无法收窄类型检查, 刚好列表推导式看着也更好懂。
-        if (
-            all(child.is_reduced for child in simplified_child)  # all([]) == True；就绪唯一判据
-            and self.same_family(node, node.children)  # 原始子节点族别交集：同族级联、跨族暂停一趟（分层节奏）
-        ):
+
+        # ⚠️ 两个条件刻意读取**不同的子节点集合**，不得"顺手改对称"：
+        #   - children_reduced 读化简后的 simplified_child —— 判断"能不能折"（就绪性）
+        #   - rhythm_allows  读原始的 node.children        —— 判断"这一趟折不折"（节奏性）
+        # 正是这个不对称造就了 (2+2+2)*(3+3+3) → 6 * 9 → 54 的分层步骤。
+        # 详见 CLAUDE.md「family / is_reduced 契约」与 docs/family-report.md §2.5。
+        children_reduced = all(child.is_reduced for child in simplified_child)  # all([]) == True
+        rhythm_allows = self.same_family(node, node.children)
+        if children_reduced and rhythm_allows:
             return self.fold(node, simplified_child)
         return type(node).reconstruct(node, simplified_attr)
 
@@ -372,7 +352,7 @@ class Evaluator:
             node = self.simplify(node)
             self._check_depth(node, node.pos, node.length)
             yield str(node)
-        raise EvaluatorError("化简步数超限，表达式可能不收敛（如宏自引用）", ast_tree=node)
+        raise NonConvergenceError(_nonconvergence_msg(node))
 
     def eval_stmt(self, stmt: Statement) -> Result:
         """根据语句类型分发求值，返回对应的 Result。"""
@@ -388,7 +368,7 @@ class Evaluator:
                         break
                     node = self.simplify(node)
                 else:
-                    raise EvaluatorError("化简步数超限，表达式可能不收敛（如宏自引用）", ast_tree=ast)
+                    raise NonConvergenceError(_nonconvergence_msg(node))
                 return ExprRes(value=node.value, steps=tuple(steps))
             case VarDefStmt(names=names, expr=expr, op=op):
                 node = expr
@@ -398,7 +378,7 @@ class Evaluator:
                         break
                     node = self.simplify(node)
                 else:
-                    raise EvaluatorError("化简步数超限，表达式可能不收敛（如宏自引用）", ast_tree=expr)
+                    raise NonConvergenceError(_nonconvergence_msg(node))
                 rhs = node.value
                 var_infos = []
                 for name in names:
@@ -448,6 +428,11 @@ class Evaluator:
         """
         求值器的唯一公共入口：输入 Statement，总是返回 Result（永不抛异常）。
         内部调用 eval_stmt() 分发求值，捕获 EvaluatorError 并包装为 ErrorRes。
+
+        ⚠️ 唯一不在此边界内被吞掉的异常是 NonConvergenceError：它不继承
+        DiceLangError，故会穿透本方法的 `except EvaluatorError`——这是刻意的。
+        非收敛代表求值器缺陷（违约），必须让 fuzz 的 `except Exception` 看见，
+        而不能伪装成一条 ErrorRes 静默通过。
         """
         try:
             return self.eval_stmt(stmt)

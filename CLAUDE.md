@@ -57,14 +57,41 @@
 
 - 注释和文档使用中文
 - 错误类型继承自 `DiceLangError`，按组件分 `LexerError` / `ParserError` / `EvaluatorError`。未完成的功能使用`TodoError`
+- **异常分两大互斥家族，判据唯一：该失败能否由合法输入触发。**
+  - **能 → `DiceLangError`**（`LexerError`/`ParserError`/`EvaluatorError`/`TodoError`）：预期内的**领域失败**，属输入数据的一部分，由 `Evaluator.eval()` 包装成 `ErrorRes` 交给上层。它意味着「用户写的东西不合法」。
+  - **不能 → `InternalError` 家族**（**刻意不继承 `DiceLangError`**）：**程序缺陷**（违反设计前提/内部不变量）。它必须穿透 `eval()` 边界、被 fuzz 的 `except Exception` 捕获；一旦被塞回 `DiceLangError`，就会伪装成 `ErrorRes` 令安全网失效。现有成员：`NonConvergenceError`（化简不收敛）、`DiceResNode.value` 在未就绪时抛的 `InternalError`（门控放行了未就绪节点）。
+  - 对照：`max_depth` 超限（嵌套过深）仍是 `EvaluatorError`——它**用户可触发**、属预期内的领域失败；而步数超限**用户已无法触发**（P0-1 后宏环结构性不可表示），故归为程序缺陷。
+  - 详见 `src/dicelang/error.py` 顶部/底部注释与 `docs/bug-report.md` 契约定义。
 
 ## family / is_reduced 契约（折叠门控）
 
 - 门控条件①（就绪性）：`child.is_reduced` 是子节点可否当值的**唯一判据**（NumberNode / 无选择器 DiceResNode）。不得再用 `family == ALL` 判就绪。
 - 门控条件②（节奏性）：`same_family(node, node.children)` 对**原始**子节点做族别交集——同族级联、跨族暂停一趟，造就 `(2+2+2)*(3+3+3) → (6) * (9) → 54` 的分层步骤。这是刻意设计，重构时必须保留其"读原始子节点"的时机。
-- family 只承载族别标记 + 节奏载体，不再被当作就绪信号读取；`UnaryOpNode.family=ALL`、`GroupNode 带选择器时 ALL` 是刻意保留的 father 侧语义，不是 bug。
-- **用反射重建节点的代码（_expand_macros、_distribute_selectors、tree_depth）必须走 `fields()` 遍历 + 基类 `AstNode.reconstruct`**——`GroupNode` 的覆写版 reconstruct 会把 attrs 全当 group 字段，配合其特殊的 `__iter__` 顺序会把选择器溢进 group。
-- `GroupNode.__str__` 对"单元素且 is_reduced"的组剥除冗余括号（`(3)` → `3`）；未就绪或带选择器的组保留括号。
+- **⚠️ 两个条件刻意读取不同的子节点集合，不得"顺手改对称"**：条件① 读化简后的 `simplified_child`，条件② 读原始的 `node.children`。代码中已抽为具名变量 `children_reduced` / `rhythm_allows`，改动前先读那段注释。
+- family 只承载族别标记 + 节奏载体，不再被当作就绪信号读取；`UnaryOpNode.family=ALL` 是刻意保留的含混语义，不是 bug。
+- **用反射重建节点的代码（_expand_macros、tree_depth）必须走 `fields()` 遍历 + 基类 `AstNode.reconstruct`**——`GroupNode` 的覆写版 reconstruct 会把 attrs 全当 group 字段，配合其特殊的 `__iter__` 顺序会把内容溢出。若需自行处理容器字段（如 `FuncCallNode.args`），必须像 `GroupNode`/`FuncCallNode` 那样同时覆写 `__iter__`、`children`、`reconstruct` 三件套，缺一不可。
+- `GroupNode.__str__` 对"单元素且 is_reduced"的组剥除冗余括号（`(3)` → `3`）；未就绪的组保留括号以维持优先级语义。
+
+### 括号选择器分发已彻底移除（曾经的 S1/S6）
+
+**`(...)` 现在只承载优先级，不携带选择器。** 相关的三处代码均已删除：
+
+| 位置 | 已删除的内容 |
+|------|-------------|
+| `parser.py` `prefix_parse` `LPAREN` 分支 | `selectors=tuple(self._parse_selectors())` |
+| `evaluator.py` `simplify` | `isinstance(node, GroupNode) and node.selectors` 的特殊分支 |
+| `evaluator.py` `fold` `GroupNode` 分支 | 分发推入逻辑；`_distribute_selectors` 方法整体删除 |
+| `astnode.py` `GroupNode` | `selectors` 字段、`family` 的选择器特判 |
+
+**删除后的行为**（已由测试钉住）：`(3d6)h2`、`(1+2d6)h1`、`((2d6)h1)h2` 等残留选择器会落回 parser 中缀循环，报
+`不支持的中缀操作: HIGHEST, 位于5, 内容: h`（带精确位置 + 原文 token）。
+
+⚠️ 这因此**消解了原 S1 缺陷**（组选择器静默漏掉算术项）和 **S6 未定案**（无骰组选择器静默忽略）——两者都是分发机制的产物，机制移除后问题不再存在。代价是 `(...)` 不再能带选择器；若将来要支持"对集合整体取高低"，应走 `dice-parser` 的集合字面量路线（显式 `{...}` 池语法），而非重新引入括号选择器。
+
+### 残留缺陷（见 docs/family-improvement.md）
+
+- **S4 输出噪音**：`to_str` 只认 `NumberNode` 为终点，`(1+1)d6` 会出现 `2D6 → 2D6` 无进展重复步。修 S2（`DiceResNode` 选择器耗尽即转 `NumberNode`）可连带消除。
+
 
 ## 宏当即绑定（定义期展开）
 

@@ -127,10 +127,14 @@ class Parser:
         if tokens is not None:
             self.tokens = tokens
             self.pos = 0
-        if self.tokens is None:
-            raise ParserError("没有提供Token流")
         self._depth = 0
         try:
+            # 空/未提供的 token 流属**输入问题**（领域失败），必须以 ParserError 表达，
+            # 从而被下方 `except ParserError` 兜成 ErrorStmt——兑现"parse() 永不抛异常"的契约。
+            # 注：__init__ 把 tokens 默认置为 []（不是 None），故不能靠 `is None` 判断；
+            # 历史上此处既漏判、又抛 SyntaxError，实际会以 IndexError 穿透边界。
+            if not self.tokens:
+                raise ParserError("没有提供 Token 流")
             stmt = self.parse_to_stmt()
             # 解析是递归下降，括号深度受 _depth 限制；但左深链（1+1+1+...）由迭代循环构建，
             # 树可以任意深而不消耗解析栈——必须在此用迭代式检查兜底，否则求值/str 阶段爆栈。
@@ -187,7 +191,10 @@ class Parser:
         # 默认：表达式语句
         if self.tokens:
             return ExprStmt(value=self.parse_expr())
-        raise SyntaxError("无 Token 可解析")
+        # 空 token 流与"未提供 token 流"（None）同属输入问题，统一用 ParserError，
+        # 从而被本方法的 `except ParserError` 兜住，维持"parse() 不抛异常"的契约。
+        # （历史上这里抛 SyntaxError，会穿透契约。）
+        raise ParserError("无 Token 可解析")
 
     def prefix_parse(self, token: Token) -> AstNode:
         match token.type:
@@ -213,9 +220,10 @@ class Parser:
                 group = self._parse_delimited()
                 if len(group) > 1:
                     raise ParserError("参数过多", token=token, group=group)
-                return GroupNode(
-                    group=group, selectors=tuple(self._parse_selectors()), pos=token.pos, length=None
-                )  # length 由内容决定
+                # 括号不再接受选择器：`(...)` 只做优先级分组。
+                # 残留的选择器 token（如 `(3d6)h2` 的 h2）留给 parse_expr 的中缀循环，
+                # 由"不支持的中缀操作"分支报错（`rr`/`mi` 等标识符类走另一条更友好的提示）。
+                return GroupNode(group=group, pos=token.pos, length=None)  # length 由内容决定
             case TokenType.MACRO:
                 ident = self.expect(TokenType.IDENTIFIER, error=ParserError("宏引用必须跟随标识符", token=self.peek())).consume()
                 return MacroRefNode(name=ident.value, pos=token.pos, length=len(token.text) + len(ident.text))

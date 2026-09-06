@@ -20,6 +20,7 @@ import enum
 from dataclasses import dataclass, fields
 from typing import NamedTuple, cast
 
+from .error import InternalError
 from .tokens import TokenType
 
 
@@ -264,9 +265,17 @@ class DiceResNode(AstNode):
 
     @property
     def value(self) -> int:
-        """无选择器时返回值，否则抛异常。"""
+        """无选择器时返回值，否则抛 InternalError。
+
+        带选择器却读取 .value，意味着折叠门控放行了未就绪节点——是求值器缺陷
+        （违约），故抛 InternalError（非 DiceLangError 家族），令其穿透边界。
+        刻意不用 AttributeError：那会掩盖为"属性不存在"，并诱导调用方退回
+        hasattr 式判断——而就绪性的唯一判据是 is_reduced。
+        """
         if self.selectors:
-            raise AttributeError("DiceResNode 仍有未执行的选择器，无法取值")
+            raise InternalError(
+                "DiceResNode 仍有未执行的选择器，无法取值——门控应先确认 is_reduced 为真"
+            )
         return self.sum()
 
     def __str__(self) -> str:
@@ -335,44 +344,52 @@ class UnaryOpNode(AstNode):
 
 @dataclass(frozen=True, slots=True, kw_only=True, unsafe_hash=False)
 class GroupNode(AstNode):
+    """括号分组：`(...)` 只承载优先级，**不再携带选择器**。
+
+    历史：早期版本允许 `(3d6+2d8)h2` 并把选择器"分发"到组内每颗骰子上。
+    那是误把 `(...)` 同时当作"优先级分组"与"骰池"两种角色，导致
+    `(3d6+2d8)h2` 语义二义、常数被静默排除、嵌套组次序互换等一系列问题。
+    分发已整体移除：选择器现在只能直接写在骰子表达式上（`3d6h2`）。
+    """
+
     group: list[AstNode]
-    selectors: tuple[ModifierNode, ...] = ()
 
     def __iter__(self):
-        if self.selectors:
-            yield from self.selectors
+        # 必须覆写：基类 __iter__ 逐个 yield 字段值，而 group 是**容器**字段——
+        # 基类会 yield 出「整个 list」而非其中的元素，导致 simplify 无法下钻
+        # 组内元素（(1+2)*3 会因 BinaryOp 永不被化简而死循环）。
+        # 这里只展开 group 的元素，语义与 children 属性严格一致。
         yield from self.group
 
     @property
     def children(self) -> list[AstNode]:
         return list(self.group)
 
+    @staticmethod
+    def reconstruct(node: AstNode, attrs: list) -> GroupNode:
+        """attrs 是 __iter__ 的产出，即 group 的元素列表（不含 pos/length）。
+
+        必须覆写：基类 reconstruct 按 fields() 顺序 zip，而 fields() 是
+        (pos, length, group)，与 __iter__ 的「只产出元素」不对齐。
+        与 FuncCallNode.reconstruct 同一模式。
+        """
+        node = cast(GroupNode, node)
+        return GroupNode(group=attrs, pos=node.pos, length=node.length)
+
     @property
     def family(self) -> Family:
-        if self.selectors:
-            return Family.ALL  # 有选择器时强制流入 fold
         res = Family.ALL
         for atom in self.group:
             res &= atom.family
         return res if res == Family.ALL else Family.NONE
 
-    @staticmethod
-    def reconstruct(node: AstNode, attrs: list) -> GroupNode:
-        # __iter__ 重载为 selectors → group，与 fields() 的 group → selectors 顺序不同
-        # 这里 attrs 仅含 group 元素，selectors/pos/length 从原 node 保留
-        node = cast(GroupNode, node)
-        return GroupNode(group=attrs, selectors=node.selectors, pos=node.pos, length=node.length)
-
     def __str__(self) -> str:
         # 组内唯一元素已值就绪时括号冗余：`(3) * (7)` → `3 * 7`。
-        # 未就绪（如 BinaryOp）必须保留括号以维持优先级语义：`2 * (3 + 4)`；
-        # 带选择器的组同理（括号是分发边界的可视标记）。
-        if not self.selectors and len(self.group) == 1 and self.group[0].is_reduced:
+        # 未就绪（如 BinaryOp）必须保留括号以维持优先级语义：`2 * (3 + 4)`。
+        if len(self.group) == 1 and self.group[0].is_reduced:
             inner = str(self.group[0])
         else:
             inner = f"({', '.join(map(str, self.group))})"
-        if self.selectors:
-            inner += "".join(str(s) for s in self.selectors)
         return inner
 
 
@@ -406,12 +423,13 @@ class FuncCallNode(AstNode):
     args: GroupNode
 
     def __iter__(self):
-        yield from self.args
+        # 遍历的是实参本身（GroupNode.group），而非 args 这个容器节点。
+        yield from self.args.group
 
     @property
     def family(self) -> Family:
         res = Family.ALL
-        for atom in self.args:
+        for atom in self.args.group:
             res &= atom.family
         return res if res == Family.ALL else Family.NONE
 
