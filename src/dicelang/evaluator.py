@@ -46,15 +46,16 @@ class Evaluator:
         self.macros = macros if macros is not None else {}
         self.max_depth = max_depth
 
-    def _check_depth(self, node: AstNode, origin: AstNode) -> None:
+    def _check_depth(self, node: AstNode, pos: int | None, length: int | None) -> None:
         """检查当前树深，超限则报错。
 
         每步化简后调用：宏展开会让树越化简越深，必须在 str()/simplify()
         的递归触达深树之前拦截，否则 RecursionError 会穿透 eval 边界。
-        origin 提供报错定位（应为解析期原始根节点，携带 pos）。
+        定位信息显式传递（pos/length 可为 None）而非挂 ast_tree——
+        GroupNode 的 length 约定为 None，挂 ast_tree 会撞定位断言。
         """
         if tree_depth(node) > self.max_depth:
-            raise EvaluatorError(f"表达式嵌套过深（超过 {self.max_depth} 层）", ast_tree=origin)
+            raise EvaluatorError(f"表达式嵌套过深（超过 {self.max_depth} 层）", pos=pos, length=length)
 
     def _expand_macros(self, node: AstNode) -> AstNode:
         """定义期宏展开（当即绑定）：把 AST 中所有宏引用就地替换为宏体。
@@ -170,9 +171,22 @@ class Evaluator:
             )
         if isinstance(node, ast.NumberNode):
             return node  # 常数无选择器
-        # 其他节点递归处理子节点（保留非 AstNode 值原样透传）
-        new_attrs = [self._distribute_selectors(c, selectors) if isinstance(c, AstNode) else c for c in node]
-        return type(node).reconstruct(node, new_attrs)
+        # 走 fields() 而非 __iter__()：GroupNode.__iter__ 先 yield 选择器后 yield group，
+        # 而其覆写的 reconstruct 把 attrs 全部当 group 字段——两者叠加会把选择器
+        # 溢入 group 字段（((2d6)h1)h2 的畸形来源）。基类 reconstruct 按 fields 顺序
+        # zip，与 fields 遍历严格对齐。
+        new_attrs: list[Any] = []
+        for field in fields(node):
+            value = getattr(node, field.name)
+            if isinstance(value, AstNode):
+                new_attrs.append(self._distribute_selectors(value, selectors))
+            elif isinstance(value, (list, tuple)):
+                new_attrs.append(type(value)(
+                    self._distribute_selectors(item, selectors) if isinstance(item, AstNode) else item for item in value
+                ))
+            else:
+                new_attrs.append(value)
+        return AstNode.reconstruct(node, new_attrs)
 
     def _mod_value(self, child: AstNode) -> int | None:
         """从 modifier 子节点提取 int 值，非 NumberNode/DiceResNode(no sel) 返回 None。"""
@@ -338,8 +352,8 @@ class Evaluator:
         simplified_child: list[AstNode] = [child for child in simplified_attr if isinstance(child, AstNode)]
         # 其实我想用filter的, 但是filter无法收窄类型检查, 刚好列表推导式看着也更好懂。
         if (
-            all(child.family == ast.Family.ALL for child in simplified_child)  # all([]) == True
-            and self.same_family(node, node.children)  # no child时显然也算同一族, 毕竟底层是father & child for loop
+            all(child.is_reduced for child in simplified_child)  # all([]) == True；就绪唯一判据
+            and self.same_family(node, node.children)  # 原始子节点族别交集：同族级联、跨族暂停一趟（分层节奏）
         ):
             return self.fold(node, simplified_child)
         return type(node).reconstruct(node, simplified_attr)
@@ -356,7 +370,7 @@ class Evaluator:
             if isinstance(node, NumberNode):
                 return
             node = self.simplify(node)
-            self._check_depth(node, node)
+            self._check_depth(node, node.pos, node.length)
             yield str(node)
         raise EvaluatorError("化简步数超限，表达式可能不收敛（如宏自引用）", ast_tree=node)
 
@@ -368,7 +382,7 @@ class Evaluator:
                 steps: list[str] = []
                 node = ast
                 for _ in range(_MAX_STEPS):
-                    self._check_depth(node, ast)
+                    self._check_depth(node, ast.pos, ast.length)
                     steps.append(str(node))
                     if isinstance(node, NumberNode):
                         break
@@ -379,7 +393,7 @@ class Evaluator:
             case VarDefStmt(names=names, expr=expr, op=op):
                 node = expr
                 for _ in range(_MAX_STEPS):
-                    self._check_depth(node, expr)
+                    self._check_depth(node, expr.pos, expr.length)
                     if isinstance(node, NumberNode):
                         break
                     node = self.simplify(node)

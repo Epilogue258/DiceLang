@@ -58,6 +58,14 @@
 - 注释和文档使用中文
 - 错误类型继承自 `DiceLangError`，按组件分 `LexerError` / `ParserError` / `EvaluatorError`。未完成的功能使用`TodoError`
 
+## family / is_reduced 契约（折叠门控）
+
+- 门控条件①（就绪性）：`child.is_reduced` 是子节点可否当值的**唯一判据**（NumberNode / 无选择器 DiceResNode）。不得再用 `family == ALL` 判就绪。
+- 门控条件②（节奏性）：`same_family(node, node.children)` 对**原始**子节点做族别交集——同族级联、跨族暂停一趟，造就 `(2+2+2)*(3+3+3) → (6) * (9) → 54` 的分层步骤。这是刻意设计，重构时必须保留其"读原始子节点"的时机。
+- family 只承载族别标记 + 节奏载体，不再被当作就绪信号读取；`UnaryOpNode.family=ALL`、`GroupNode 带选择器时 ALL` 是刻意保留的 father 侧语义，不是 bug。
+- **用反射重建节点的代码（_expand_macros、_distribute_selectors、tree_depth）必须走 `fields()` 遍历 + 基类 `AstNode.reconstruct`**——`GroupNode` 的覆写版 reconstruct 会把 attrs 全当 group 字段，配合其特殊的 `__iter__` 顺序会把选择器溢进 group。
+- `GroupNode.__str__` 对"单元素且 is_reduced"的组剥除冗余括号（`(3)` → `3`）；未就绪或带选择器的组保留括号。
+
 ## 宏当即绑定（定义期展开）
 
 - 宏在 `eval_stmt` 的 `MacroDefStmt` 分支定义期即刻展开（`Evaluator._expand_macros`）：体内所有 `MacroRefNode` 就地替换为宏体，`MacroDefRes.expr_str` 显示展开式。

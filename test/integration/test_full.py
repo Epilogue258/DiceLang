@@ -465,6 +465,90 @@ def test_count_not_last_is_error_not_crash():
 
 
 # ============================================================
+# family 契约（is_reduced 就绪谓词）：P0-2 谎报复现转正
+# ============================================================
+
+
+def test_unary_with_pending_selectors_in_binary():
+    """曾因 UnaryOpNode.family 谎报 ALL 而崩溃：0 + -3d10if>3。"""
+    result = eval_str("0 + -3d10if>3")
+    _log("0 + -3d10if>3", result)
+    assert isinstance(result, ExprRes), f"得到 {type(result).__name__}: {result}"
+    assert -30 <= result.value <= -1
+
+
+def test_group_selector_on_dice_free_group():
+    """曾因 GroupNode.family 强制 ALL 而崩溃：0 + (1 + 2)re（组内无骰，选择器无效）。"""
+    result = eval_str("0 + (1 + 2)re")
+    _log("0 + (1 + 2)re", result)
+    assert isinstance(result, ExprRes)
+    assert result.value == 3
+
+
+def test_group_selector_on_funcall_group():
+    """同上另一形态：0 + (max(1,2)+max(3,4))h1 → 选择器在无骰组上无效 → 6。"""
+    result = eval_str("0 + (max(1,2)+max(3,4))h1")
+    _log("0 + (max(1,2)+max(3,4))h1", result)
+    assert isinstance(result, ExprRes)
+    assert result.value == 6
+
+
+def test_nested_group_selectors_terminates():
+    """嵌套组选择器钉板：((2d6)h1)h2 应正常终止。
+
+    分发次序现状：h2 先挂骰子、h1 经内层组随后追加（次序互换恰好不影响
+    h/h 标记结果）——语义待正式定案，见 docs/family-report.md。
+    """
+    result = eval_str("((2d6)h1)h2")
+    _log("((2d6)h1)h2", result)
+    assert isinstance(result, ExprRes), f"得到 {type(result).__name__}: {result}"
+    assert 3 <= result.value <= 12
+
+
+# ============================================================
+# 冗余括号剥除（is_reduced 驱动的显示规则）
+# ============================================================
+
+
+def test_group_paren_stripped_when_reduced():
+    """组内唯一元素值就绪后括号冗余：(1+2)*(3+4) → 3 * 7 → 21。"""
+    result = eval_str("(1+2)*(3+4)")
+    _log("(1+2)*(3+4)", result)
+    assert isinstance(result, ExprRes)
+    assert result.value == 21
+    assert "3 * 7" in result.steps
+
+
+def test_group_cascade_paren_stripped():
+    """同族级联 + 跨族暂停：(2+2+2)*(3+3+3) → 6 * 9 → 54（教科书步骤）。"""
+    result = eval_str("(2+2+2)*(3+3+3)")
+    _log("(2+2+2)*(3+3+3)", result)
+    assert isinstance(result, ExprRes)
+    assert result.value == 54
+    assert "6 * 9" in result.steps
+
+
+def test_group_paren_kept_for_unreduced():
+    """未就绪的组内容保留括号以维持优先级语义：2 * (3 + 4) → 2 * 7 → 14。"""
+    result = eval_str("2 * (3 + 4)")
+    _log("2 * (3 + 4)", result)
+    assert isinstance(result, ExprRes)
+    assert result.value == 14
+    assert "2 * (3 + 4)" in result.steps
+    assert "2 * 7" in result.steps
+
+
+def test_group_paren_kept_with_selectors():
+    """带选择器的组保留括号（分发边界的可视标记）：(3d6)h2 中间步不剥。"""
+    result = eval_str("(3d6)h2")
+    _log("(3d6)h2", result)
+    assert isinstance(result, ExprRes)
+    assert 2 <= result.value <= 12
+    # 第二步：组内元素带未执行选择器（未就绪），括号保留
+    assert result.steps[1].startswith("([") and result.steps[1].endswith(" h2)")
+
+
+# ============================================================
 # Fuzzing 占位
 # ============================================================
 

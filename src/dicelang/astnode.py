@@ -75,6 +75,17 @@ class AstNode:
     def family(self) -> Family:
         return Family.NONE
 
+    @property
+    def is_reduced(self) -> bool:
+        """值就绪：可作为值参与父节点折叠（即可安全取 .value）。
+
+        这是子节点就绪的**唯一判据**（evaluator 折叠门控条件①），
+        与 family 的分工：family 承载族别标记与分层折叠节奏
+        （same_family 对原始子节点的交集：同族级联、跨族暂停一趟），
+        不得再被当作就绪信号读取。
+        """
+        return False
+
     @staticmethod
     def reconstruct(node: AstNode, attrs: list) -> AstNode:
         """用属性列表重建同类型节点（兼容 kw_only）"""
@@ -92,6 +103,10 @@ class NumberNode(AstNode):
     @property
     def family(self) -> Family:  # NumberNode 总可折叠
         return Family.ALL
+
+    @property
+    def is_reduced(self) -> bool:
+        return True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -238,6 +253,10 @@ class DiceResNode(AstNode):
             return Family.DICE
         return Family.ALL
 
+    @property
+    def is_reduced(self) -> bool:
+        return not self.selectors
+
     def sum(self) -> int:
         """有标记求和标记项，无标记全求。"""
         marked = [r.value for r in self.rolls if r.marked]
@@ -345,7 +364,13 @@ class GroupNode(AstNode):
         return GroupNode(group=attrs, selectors=node.selectors, pos=node.pos, length=node.length)
 
     def __str__(self) -> str:
-        inner = f"({', '.join(map(str, self.group))})"
+        # 组内唯一元素已值就绪时括号冗余：`(3) * (7)` → `3 * 7`。
+        # 未就绪（如 BinaryOp）必须保留括号以维持优先级语义：`2 * (3 + 4)`；
+        # 带选择器的组同理（括号是分发边界的可视标记）。
+        if not self.selectors and len(self.group) == 1 and self.group[0].is_reduced:
+            inner = str(self.group[0])
+        else:
+            inner = f"({', '.join(map(str, self.group))})"
         if self.selectors:
             inner += "".join(str(s) for s in self.selectors)
         return inner

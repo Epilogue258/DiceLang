@@ -187,10 +187,14 @@ def test_selector_dynamic_if():
 
 
 def test_paren_h2():
-    """(3d6)h2→ 无括号全分组 → h2标记最高2 → 求和"""
+    """(3d6)h2→ 无括号全分组 → h2标记最高2 → 求和。
+
+    第三步组内唯一元素已值就绪（DiceRes 无选择器），冗余括号按
+    is_reduced 规则剥除；第二步元素带未执行选择器，括号保留。
+    """
     steps = eval_steps("(3d6)h2")
     _log("(3d6)h2", steps)
-    assert steps == ["(3D6)h2", "([6, 1, 1] h2)", "([(6), (1), 1])", "7"]
+    assert steps == ["(3D6)h2", "([6, 1, 1] h2)", "[(6), (1), 1]", "7"]
 
 
 def test_paren_expr_with_selector():
